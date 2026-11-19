@@ -100,11 +100,41 @@
 3. **到室外、天空开阔处**再点「重新定位」，等浮标/状态栏显示绿色「GPS 精度 ±10 米」再开始记录；iOS 只允许点击后定位，页面加载时的自动定位可能被静默拦截。
 4. **一键校准**：如果蓝点与真实位置有稳定的偏移（常见是约 500–600 米，方向基本一致，多为设备返回 GCJ 坐标被再次转换），点「校准」，再在地图上点一下你此刻的真实位置。偏移会保存在本机，之后自动修正；按「清除校准」可恢复。
 5. 临时使用可直接点地图任意位置手动标点（显示「手动标点」）。
-6. 若答辩需要达到外卖/跑步 App 的定位水平，下一步是把本页用 **Capacitor 打包成 APK**，接入高德定位 SDK 或系统 FusedLocationProvider（需要原生开发与高德 key），而不是继续在浏览器里硬扛。
+6. 若要达到外卖/跑步 App 的定位水平，请安装同目录 `../mobile-android/嗅辨溯源-1.0-debug.apk`：APK 内使用 Android 系统原生定位（FusedLocationProvider，GPS + Wi-Fi + 基站融合），不再受浏览器 WebView 定位限制。详见下文「Android APK」。
+
+## Android APK（原生定位版）
+
+安装包：`../mobile-android/嗅辨溯源-1.0-debug.apk`（约 5.4 MB，Android 7.0+）。
+
+**相比网页版的区别**
+
+- 定位不再走 `navigator.geolocation`，而是 Capacitor 8 + `@capacitor/geolocation` 原生插件 → `io.ionic.libs:iongeolocation-android`：优先 Google FusedLocationProvider，设备没有 Google Play 服务时自动回退到系统 `LocationManager`（GPS/网络）。
+- `AndroidManifest.xml` 已声明 `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`；首次使用请授予**精确位置**权限（Android 12+ 选「精确」）。
+- 页面、算法、界面与网页版完全同一套文件（`js/` 通过 `tools/sync-web.js` 同步进 APK），不依赖电脑，也不要求手机与电脑同一局域网。
+- 天气（Open-Meteo/wttr.in）和地图瓦片仍需联网；离线时算法与手工标点可用。
+
+**安装**：把 APK 传到手机 → 点开 → 允许「安装未知来源应用」→ 安装 → 首次打开授予定位权限。
+
+**重新构建**（需 JDK 21 + Android SDK 36）：
+
+```bash
+cd mobile-android
+node tools/sync-web.js              # 把 ../mobile 的前端复制到 www/
+npx cap sync android                # 同步到 android/app/src/main/assets/public
+# Windows 中文路径会让 AGP 拒绝编译，先把「大创」映射成 ASCII 盘符：
+subst X: C:\Users\19186\Desktop\大创
+cd X:\mobile-android\android
+set JAVA_HOME=X:\toolchain\jdk-21.0.2
+set ANDROID_HOME=X:\android-sdk
+gradlew.bat assembleDebug
+# 产物：android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+当前 APK 是 **debug 签名**，仅供安装测试；上架应用商店需另行配置 release 签名。
 
 ## 关键点
 
-- **手机定位需要 HTTPS**。局域网 `http://IP:8123` 下浏览器不会弹出定位授权，此时点地图手动标点即可，天气与溯源功能不受影响。（线上 GitHub Pages 已是 HTTPS；要进一步提升定位精度，需打包成 APK 使用原生定位 SDK。）
+- **手机定位需要 HTTPS**。局域网 `http://IP:8123` 下浏览器不会弹出定位授权，此时点地图手动标点即可，天气与溯源功能不受影响。（线上 GitHub Pages 已是 HTTPS；APK 版已改用系统原生定位，见上文「Android APK」。）
 - **地图坐标系**：高德瓦片是 GCJ-02，手机 GPS 是 WGS-84。`js/coords.js` 做了双向转换：内部几何计算全部用 WGS-84，只在绘制和点击时转换，实测误差 < 1 米（`test/coords.test.js`）。
 - 高德瓦片为演示用非官方直连；正式发布请改用**高德 JS API（申请免费 key）**，避免版权/授权问题。
 - 扇形半角、各气味等级对应的距离区间都在 `js/app.js` 顶部的 `CONFIG` 里，可按实测标定。
@@ -118,8 +148,10 @@ node test/coords.test.js    # WGS-84 <-> GCJ-02 转换与往返精度
 node test/fusion.test.js    # 多记录融合：方位权重、垂直交叠、矛盾风向、静风、风场放宽
 node test/survey.test.js    # 巡测梯度：增强方向、风向变化过滤、风场一致性
 node test/geofix.test.js    # 定位质量：精度分级、速度门控、离群剔除与稳健平均
+node test/nativegeo.test.js # 原生/浏览器定位适配：权限、取消、错误归一化
 node test/exporters.test.js # 导出：CSV 转义/BOM、GeoJSON 结构、评估 CSV
 node test/e2e_cdp.js        # 端到端：定位 → 天气 → 提交 → 融合 → 巡测 → 评估 → 导出 → 刷新恢复 → 兜底
+node test/capbridge.probe.js # APK 原生桥模拟：插件注册 → requestPermissions → watchPosition → clearWatch
 ```
 
 `e2e_cdp.js` 会自动启动 headless Edge（每次独立调试端口、结束时杀进程树），
@@ -138,8 +170,10 @@ mobile/
 │   ├── geo.js        # 球面几何（浏览器 + Node 共用）
 │   ├── coords.js     # WGS-84 <-> GCJ-02
 │   ├── fusion.js     # 多条记录概率融合（浏览器 + Node 共用）
+│   ├── geofix.js     # 网页定位：精度分级 / 速度门控 / 离群剔除 / 稳健平均
+│   ├── nativegeo.js  # 定位适配层：浏览器 navigator vs Capacitor 原生插件
 │   ├── survey.js     # 巡测气味梯度 + 风场时间稳定性（浏览器 + Node 共用）
 │   └── exporters.js  # CSV / GeoJSON 导出（浏览器 + Node 共用）
-├── test/             # 单测 + CDP 端到端
-└── vendor/leaflet/   # 本地 Leaflet 1.9.4，不依赖 CDN
+├── test/             # 单测 + CDP 端到端 + 原生桥探针
+└── vendor/           # 本地 Leaflet 1.9.4 + Capacitor UMD（仅 APK 生效）
 ```

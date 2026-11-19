@@ -124,10 +124,16 @@
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
+<!-- Capacitor 运行时 + 定位插件（浏览器里加载也无副作用，原生 APK 里才启用） -->
+<script src="vendor/cap/capacitor.js"></script>
+<script src="vendor/cap/synapse.js"></script>
+<script src="vendor/cap/synapse-global.js"></script>
+<script src="vendor/cap/geolocation.js"></script>
 <script src="js/geo.js"></script>
 <script src="js/coords.js"></script>
 <script src="js/fusion.js"></script>
 <script src="js/geofix.js"></script>
+<script src="js/nativegeo.js"></script>
 <script src="js/survey.js"></script>
 <script src="js/exporters.js"></script>
 <script src="js/app.js"></script>

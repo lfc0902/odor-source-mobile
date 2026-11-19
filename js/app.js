@@ -90,6 +90,8 @@ state.evals = loadEvals();
 const { gradient: smellGradient, windStability, sigFromStability } = SURVEY;
 const { stableFix, plausible, gradeAccuracy } = GEOFIX;
 
+// 网页用 navigator.geolocation；Capacitor APK 内自动改用原生插件
+const NATGEO = NATIVEGEO.createAdapter(window.Capacitor, navigator);
 const IS_WECHAT = /MicroMessenger/i.test(navigator.userAgent);
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -287,9 +289,13 @@ function updateSubmitState() {
 /* ---------------- 定位 ---------------- */
 
 function describeGeoError(err) {
-  if (err && err.code === 1) return '定位权限被拒绝，可点击地图手动设置位置。';
-  if (err && err.code === 2) return '无法获取位置（无信号），可点击地图手动设置位置。';
-  if (err && err.code === 3) return '定位超时，可点击地图手动设置位置。';
+  if (err && err.code === 1) {
+    return NATGEO.native
+      ? '定位权限被拒绝：请在系统设置 → 应用 → 嗅辨溯源 → 权限中允许「位置信息」，再点「重新定位」。'
+      : '定位权限被拒绝，可点击地图手动设置位置。';
+  }
+  if (err && err.code === 2) return '无法获取位置（无信号），可到室外或点击地图手动设置位置。';
+  if (err && err.code === 3) return '定位超时，可到室外再试，或点击地图手动设置位置。';
   return '定位失败，可点击地图手动设置位置。';
 }
 
@@ -325,7 +331,7 @@ function accuracyText(acc) {
 function stopGeoWatch() {
   geoSession++; // 让已排队的旧回调失效
   if (geoWatch != null) {
-    navigator.geolocation.clearWatch(geoWatch);
+    try { geoWatch.cancel(); } catch (_) { /* 忽略 */ }
     geoWatch = null;
   }
   if (geoTimer) {
@@ -427,7 +433,7 @@ function applyCalibration(tLat, tLon) {
 
 function locate() {
   clearWarn();
-  if (!navigator.geolocation) {
+  if (!NATGEO.native && !navigator.geolocation) {
     setWarn('此浏览器不支持定位，请点击地图手动设置位置。', true);
     return;
   }
@@ -486,8 +492,10 @@ function locate() {
     if (err) setWarn(describeGeoError(err), true);
     else if (why === 'timeout') {
       setWarn(
-        '定位超时：请点右上角「重新定位」再试（iOS 只允许点击后定位），' +
-        '并确认系统已允许「精确位置」；也可点击地图手动标点。',
+        NATGEO.native
+          ? '定位超时：请到室外开阔处，确认已允许「位置信息」权限，再点「重新定位」；也可点击地图手动标点。'
+          : '定位超时：请点右上角「重新定位」再试（iOS 只允许点击后定位），' +
+            '并确认系统已允许「精确位置」；也可点击地图手动标点。',
         true
       );
     }
@@ -525,7 +533,7 @@ function locate() {
     setWarn(describeGeoError(err), true);
   };
 
-  geoWatch = navigator.geolocation.watchPosition(onPos, onErr, {
+  geoWatch = NATGEO.watch(onPos, onErr, {
     enableHighAccuracy: true,
     timeout: 15000,
     maximumAge: 0, // 不使用缓存位置，避免拿到几分钟前的旧点
@@ -535,8 +543,10 @@ function locate() {
   geoHintTimer = setTimeout(() => {
     if (session === geoSession && !geoFirstFix && !geoDone) {
       setWarn(
-        '还没有拿到位置：请点右上角「重新定位」。iOS 只允许点击后定位，' +
-        '并需在系统设置中为浏览器开启「精确位置」。',
+        NATGEO.native
+          ? '还没有拿到位置：请确认已允许「位置信息」权限，并到室外开阔处再点「重新定位」。'
+          : '还没有拿到位置：请点右上角「重新定位」。iOS 只允许点击后定位，' +
+            '并需在系统设置中为浏览器开启「精确位置」。',
         true
       );
     }
@@ -1494,7 +1504,7 @@ function onSurveyErr(err) {
 
 function startSurvey() {
   if (state.survey) { stopSurvey(); return; }
-  if (!navigator.geolocation) {
+  if (!NATGEO.native && !navigator.geolocation) {
     setWarn('此浏览器不支持定位，无法巡测；可在不同位置点地图手动记录。', true);
     showToast('此浏览器不支持定位，无法巡测', 'err');
     return;
@@ -1518,7 +1528,7 @@ function startSurvey() {
   removeTrail();
   removeGradient();
   els.surveyGrad.classList.add('hidden');
-  state.survey.watchId = navigator.geolocation.watchPosition(
+  state.survey.watchId = NATGEO.watch(
     onSurveyPos, onSurveyErr,
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
   );
@@ -1538,7 +1548,9 @@ function startSurvey() {
 function stopSurvey() {
   const s = state.survey;
   if (!s) return;
-  if (s.watchId != null) navigator.geolocation.clearWatch(s.watchId);
+  if (s.watchId != null) {
+    try { s.watchId.cancel(); } catch (_) { /* 忽略 */ }
+  }
   if (state.surveyTimer) {
     clearInterval(state.surveyTimer);
     state.surveyTimer = null;
@@ -1954,8 +1966,8 @@ if (!window.isSecureContext) {
 }
 locate();
 
-// PWA：注册离线壳（HTTPS 或 localhost 下生效）
-if ('serviceWorker' in navigator) {
+// PWA：注册离线壳（HTTPS 或 localhost 下生效；APK 内由安装包自带资源，跳过 SW）
+if ('serviceWorker' in navigator && !NATGEO.native) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   });

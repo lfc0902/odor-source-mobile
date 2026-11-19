@@ -1,0 +1,56 @@
+<!doctype html><html><head><meta charset="utf-8"><title>capbridge</title></head><body>
+<script>
+window.__log = [];
+window.androidBridge = { postMessage: function () {} };
+window.Capacitor = {
+  DEBUG: false, isLoggingEnabled: false, Plugins: {},
+  PluginHeaders: [{ name: 'Geolocation', methods: [
+    { name: 'getCurrentPosition', rtype: 'promise' },
+    { name: 'watchPosition', rtype: 'callback' },
+    { name: 'clearWatch', rtype: 'promise' },
+    { name: 'checkPermissions', rtype: 'promise' },
+    { name: 'requestPermissions', rtype: 'promise' }
+  ]}],
+  nativePromise: function (p, m) {
+    window.__log.push(['np', m]);
+    if (m === 'requestPermissions' || m === 'checkPermissions') {
+      return Promise.resolve({ location: 'granted', coarseLocation: 'granted' });
+    }
+    return Promise.resolve(null);
+  },
+  nativeCallback: function (p, m, o, cb) {
+    window.__log.push(['ncb', m, typeof cb]);
+    if (m === 'watchPosition') {
+      setTimeout(function () {
+        window.__log.push(['fire']);
+        try { cb({ coords: { latitude: 39.9042, longitude: 116.4074, accuracy: 9 } }, null); }
+        catch (e) { window.__log.push(['cberr', String(e)]); }
+      }, 40);
+      return 'watch-1';
+    }
+    return 'cb-1';
+  }
+};
+</script>
+<script src="../vendor/cap/capacitor.js"></script>
+<script src="../vendor/cap/synapse.js"></script>
+<script src="../vendor/cap/synapse-global.js"></script>
+<script src="../vendor/cap/geolocation.js"></script>
+<script src="../js/nativegeo.js"></script>
+<script>
+window.__result = { ready: false };
+var ad = NATIVEGEO.createAdapter(window.Capacitor, navigator);
+window.__result.native = ad.native;
+window.__result.hasPlugin = !!(window.Capacitor.Plugins.Geolocation);
+var w = ad.watch(function (pos) {
+  window.__result.lat = pos.coords.latitude;
+  window.__result.acc = pos.coords.accuracy;
+  window.__result.ready = true;
+  w.cancel();
+}, function (e) {
+  window.__result.err = e;
+  window.__result.ready = true;
+}, {});
+setTimeout(function () { if (!window.__result.ready) { window.__result.timeout = true; } }, 3000);
+</script>
+</body></html>

@@ -1,7 +1,7 @@
 /* 离线壳：缓存页面与静态资源；天气和地图瓦片仍走网络 */
 'use strict';
 
-const CACHE = 'odor-mvp-v10';
+const CACHE = 'odor-mvp-v12';
 const ASSETS = [
   './',
   'index.html',
@@ -10,9 +10,14 @@ const ASSETS = [
   'js/coords.js',
   'js/fusion.js',
   'js/geofix.js',
+  'js/nativegeo.js',
   'js/survey.js',
   'js/exporters.js',
   'js/app.js',
+  'vendor/cap/capacitor.js',
+  'vendor/cap/synapse.js',
+  'vendor/cap/synapse-global.js',
+  'vendor/cap/geolocation.js',
   'vendor/leaflet/leaflet.js',
   'vendor/leaflet/leaflet.css',
   'vendor/leaflet/images/marker-icon.png',
