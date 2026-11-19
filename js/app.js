@@ -294,7 +294,12 @@ function describeGeoError(err) {
       ? '定位权限被拒绝：请在系统设置 → 应用 → 嗅辨溯源 → 权限中允许「位置信息」，再点「重新定位」。'
       : '定位权限被拒绝，可点击地图手动设置位置。';
   }
-  if (err && err.code === 2) return '无法获取位置（无信号），可到室外或点击地图手动设置位置。';
+  if (err && err.code === 2) {
+    if (NATGEO.native && err.message && /not enabled|disabled/i.test(err.message)) {
+      return '手机定位服务未开启：请在系统设置中打开「位置信息 / 定位」，再点「重新定位」。';
+    }
+    return '无法获取位置（无信号），可到室外或点击地图手动设置位置。';
+  }
   if (err && err.code === 3) return '定位超时，可到室外再试，或点击地图手动设置位置。';
   return '定位失败，可点击地图手动设置位置。';
 }
