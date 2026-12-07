@@ -333,6 +333,7 @@ let geoHintTimer = null;
 let geoBest = null;
 let geoFirstFix = false;
 let geoDone = false;
+let geoRecenterPending = false; // 本次定位拿到首个点后把地图移过去
 let geoSession = 0; // 定位会话号：旧 watch/定时器回调不能覆盖新定位
 let fixBuf = []; // 最近定位点（已校准），用于稳健平均
 
@@ -358,6 +359,7 @@ function accuracyText(acc) {
 
 function stopGeoWatch() {
   geoSession++; // 让已排队的旧回调失效
+  geoRecenterPending = false;
   if (geoWatch != null) {
     try { geoWatch.cancel(); } catch (_) { /* 忽略 */ }
     geoWatch = null;
@@ -475,6 +477,7 @@ function locate() {
 
   // 连续采样最多 20 秒；拿到 3 个 ≤15 m 且彼此靠近的点就提前结束
   stopGeoWatch();
+  geoRecenterPending = true; // 用户点「重新定位」：首个定位点回来后把地图移过去
   const session = ++geoSession;
   geoBest = null;
   geoFirstFix = false;
@@ -538,6 +541,21 @@ function locate() {
       geoBest = { lat: latitude, lon: longitude, acc };
     }
     applyFix(latitude, longitude, acc);
+    if (geoRecenterPending) {
+      geoRecenterPending = false;
+      const dest = toDisp(latitude, longitude);
+      // 延后一帧：Leaflet 的缩放动画由 requestAnimationFrame 排队启动。
+      // 若本帧有排队的缩放动画，先让它启动再强制收尾；否则它会在下一帧
+      // 把地图动画回旧目标（Leaflet 1.9 的 setView 在动画中不看
+      // animate:false，直接返回 true 把这次跳转吞掉）。
+      requestAnimationFrame(() => {
+        if (map._animatingZoom && typeof map._onZoomTransitionEnd === 'function') {
+          try { map._onZoomTransitionEnd(); } catch (_) {}
+        }
+        // 只移动地图，不改变用户选择的缩放级别（太远时至少放到街区级）
+        map.setView(dest, Math.max(map.getZoom(), 14), { animate: false });
+      });
+    }
     if (!geoFirstFix) {
       geoFirstFix = true;
       refreshWeather(true); // 第一次拿到位置就取当地天气

@@ -791,6 +791,34 @@ async function shot(cdp, filename) {
       Math.abs(got.lat - exp[0]) < 1e-6 && Math.abs(got.lon - exp[1]) < 1e-6;
     report.clickInverse = { got, expected: { lat: exp[0], lon: exp[1] } };
 
+    // 「重新定位」应把地图移到新位置（回归：曾只移动蓝点、地图不动）
+    await cdp.send('Emulation.setGeolocationOverride', {
+      latitude: 31.2304, longitude: 121.4737, accuracy: 12, // 上海
+    });
+    // 先把地图缩放到别处再定位：曾因缩放动画进行中 setView 被 Leaflet 吞掉而不跟随
+    await evalJs(cdp, 'map.setView([39.9042, 116.4074], 13); locate(); true');
+    let recOk = false;
+    let recCenter = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(400);
+      recCenter = JSON.parse(await evalJs(cdp, 'JSON.stringify(map.getCenter())'));
+      if (Math.abs(recCenter.lat - 31.2285) < 0.01 &&
+          Math.abs(recCenter.lng - 121.4782) < 0.01) {
+        recOk = true;
+        break;
+      }
+    }
+    const recZoom = await evalJs(cdp, 'map.getZoom()');
+    await evalJs(cdp, 'stopGeoWatch(); true');
+    await cdp.send('Emulation.setGeolocationOverride', {
+      latitude: 39.9042, longitude: 116.4074, accuracy: 15,
+    });
+    await evalJs(cdp, 'setLocation(39.9042, 116.4074, 15); true');
+    report.recenter = { ok: recOk, center: recCenter, zoom: recZoom };
+    if (!recOk || recZoom < 14) {
+      throw new Error('重新定位后地图未移动到新位置: ' + JSON.stringify(report.recenter));
+    }
+
     // 坐标基准自检：天安门 WGS-84 转换后应落在高德图上的天安门
     const tam = wgs84ToGcj02(39.908692, 116.397477);
     await evalJs(cdp,
