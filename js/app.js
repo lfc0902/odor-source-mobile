@@ -874,6 +874,13 @@ function renderWindHint(cur) {
   }
 }
 
+/* 对称矢量箭头：手机系统字体里的 ↑ 字形头重脚轻，旋转小角度时容易被看成反向。
+   用 SVG 保证各机型渲染一致。 */
+function windArrowSvg(cls) {
+  return '<svg class="' + cls + '" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M12 1.8 19.2 10.8H14.5v11.4H9.5V10.8H4.8Z"/></svg>';
+}
+
 function renderWeather(cur) {
   const parts = [];
   if (cur.desc) parts.push(cur.desc);
@@ -889,7 +896,7 @@ function renderWeather(cur) {
       `<span class="wind-arrow" data-bearing="${wdRound}"` +
       ` style="transform:rotate(${wdRound}deg)"` +
       ` title="箭头指向来风方向（污染源可能在上风一侧）"` +
-      ` aria-label="上风方向">↑</span>` +
+      ` aria-label="上风方向">` + windArrowSvg('wind-arrow-svg') + `</span>` +
       `<span class="wind-arrow-label">上风</span>，${ws.toFixed(1)} m/s`
     );
   } else {
@@ -1046,7 +1053,8 @@ function renderPeakMarker() {
     const arrow = L.marker(endLL, {
       icon: L.divIcon({
         className: 'peak-wind-icon',
-        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">↑</span>',
+        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
+          windArrowSvg('peak-wind-svg') + '</span>',
         iconSize: [18, 18],
         iconAnchor: [9, 9],
       }),
