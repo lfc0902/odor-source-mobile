@@ -55,6 +55,18 @@
   - 只有 1 条记录时用单条似然粗估并标注「粗估」；缺少风向时不推荐，提示刷新天气或手动输入；
   - EIG 百分比同样是**模型相对评分**，不是实测命中率；建议点是「下一条去哪里闻」的位置，**不是污染源位置**。
 
+### 横切引导（垂直风向找羽流中心）
+
+点巡测卡片里的「横切引导」开启（需先开始巡测，且有风向和当前位置）：
+
+- 以开启时的位置为起点，沿**垂直于风向**的方向（风向 + 90°）画出粉色虚线射线和行走箭头；卡片实时显示已横移多少米。
+- 每横移约 **15 米**提醒一次记录当前气味等级（轻振动，卡片标黄）；沿风向偏离横切线超过 30 米、或参考风向变化超过 15° 时给出警告。
+- 提交的记录会自动关联本次横切会话（只是额外元数据，融合算法不变），卡片下方画「横移距离—气味等级」剖面。
+- 自动取**最长的一段最高等级**作为气味峰值（段内取均值），在地图上用粉色圆点标出；峰值是观测点，**不是污染源**，只表示羽流中心线在此处。
+- 走到没味时点「**这段没闻到**」：只记入横切剖面（等级 0），**不写入记录、不参与融合和导出**；峰值后出现 0 级点即判定「已穿过羽流」。
+- 「掉头」把行走方向反转 180°，「重新开始」以当前位置和当前风向新建会话（旧记录仍参与融合，但不再进入新剖面）；结束巡测或退出横切会清理地图图层并恢复「下一点建议」。
+- 等级仍是**嗅辨主观评级（1–5），不是仪器浓度**；横切也只用于确定中心线，不做两条横切线交汇的完整溯源。
+
 ## 数据、会话与调参
 
 - **自动保存**：每次提交/删除记录都会写入本机（localStorage），刷新或关闭页面后重新打开会自动恢复记录、融合热区和评估历史。
@@ -114,7 +126,7 @@
 
 ## Android APK（原生定位版）
 
-安装包：`../mobile-android/嗅探精灵-1.0-debug.apk`（约 5.2 MB，Android 7.0+，已含「下一点建议」）；同一文件也发布在 `download/xiutan-jingling-1.0.apk` 供手机网页下载。
+安装包：`../mobile-android/嗅探精灵-1.0-debug.apk`（约 5.2 MB，Android 7.0+，已含「下一点建议」「横切引导」）；同一文件也发布在 `download/xiutan-jingling-1.0.apk` 供手机网页下载。
 
 **相比网页版的区别**
 
@@ -163,6 +175,7 @@ node test/geo.test.js       # 球面几何：方位/距离/扇形顶点
 node test/coords.test.js    # WGS-84 <-> GCJ-02 转换与往返精度
 node test/fusion.test.js    # 多记录融合：方位权重、垂直交叠、矛盾风向、静风、风场放宽
 node test/recommend.test.js # 下一点建议：EIG、候选环、记录避让、距离成本、边界与性能
+node test/crosswind.test.js # 横切引导：投影、峰值连续段、上升/峰值后/穿羽流判定
 node test/survey.test.js    # 巡测梯度：增强方向、风向变化过滤、风场一致性
 node test/geofix.test.js    # 定位质量：精度分级、速度门控、离群剔除与稳健平均
 node test/nativegeo.test.js # 原生/浏览器定位适配：权限、取消、错误归一化
@@ -173,7 +186,8 @@ node test/capbridge.probe.js # APK 原生桥模拟：插件注册 → requestPer
 
 `e2e_cdp.js` 会自动启动 headless Edge（每次独立调试端口、结束时杀进程树），
 产出 `_e2e_before.png` / `_e2e_after.png` / `_e2e_manual.png` / `_e2e_fusion.png` /
-`_e2e_survey.png` / `_e2e_restore.png` / `_e2e_tools.png` / `_e2e_export.png`。
+`_e2e_survey.png` / `_e2e_crosswind.png` / `_e2e_restore.png` / `_e2e_tools.png` /
+`_e2e_export.png`。
 测试 GitHub Pages 线上版：`BASE_URL="https://lfc0902.github.io/odor-source-mobile/" node test/e2e_cdp.js`。
 
 ## 目录
@@ -189,6 +203,7 @@ mobile/
 │   ├── coords.js     # WGS-84 <-> GCJ-02
 │   ├── fusion.js     # 多条记录概率融合（浏览器 + Node 共用）
 │   ├── recommend.js  # 下一点采样建议：期望信息增益（浏览器 + Node 共用）
+│   ├── crosswind.js  # 横切引导：垂直风向投影与等级剖面/峰值（浏览器 + Node 共用）
 │   ├── geofix.js     # 网页定位：精度分级 / 速度门控 / 离群剔除 / 稳健平均
 │   ├── nativegeo.js  # 定位适配层：浏览器 navigator vs Capacitor 原生插件
 │   ├── survey.js     # 巡测气味梯度 + 风场时间稳定性（浏览器 + Node 共用）

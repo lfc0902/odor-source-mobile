@@ -53,6 +53,7 @@
   <div id="survey" class="survey">
     <div class="survey-row">
       <button id="btnSurvey" class="ghost small">开始巡测</button>
+      <button id="btnCrosswind" class="ghost small" disabled>横切引导</button>
       <span id="surveyText" class="survey-text">
         巡测：走动中每隔约 45 秒评一次气味，可看增强方向
       </span>
@@ -65,6 +66,20 @@
       </div>
       <div id="recommendText" class="recommend-text"></div>
       <div id="recommendHint" class="recommend-hint"></div>
+    </div>
+    <div id="crosswind" class="crosswind hidden" role="status" aria-live="polite">
+      <div class="crosswind-head">
+        <span class="crosswind-title">横切引导</span>
+        <span id="crosswindBadge" class="crosswind-badge dim">等待记录</span>
+      </div>
+      <div id="crosswindText" class="crosswind-text"></div>
+      <div id="crosswindProfile" class="crosswind-profile"></div>
+      <div class="crosswind-actions">
+        <button id="btnCwNoSmell" class="ghost small">这段没闻到</button>
+        <button id="btnCwFlip" class="ghost small">掉头</button>
+        <button id="btnCwReset" class="ghost small">重新开始</button>
+      </div>
+      <div id="crosswindHint" class="crosswind-hint"></div>
     </div>
   </div>
 
@@ -145,6 +160,7 @@
 <script src="js/coords.js"></script>
 <script src="js/fusion.js"></script>
 <script src="js/recommend.js"></script>
+<script src="js/crosswind.js"></script>
 <script src="js/geofix.js"></script>
 <script src="js/nativegeo.js"></script>
 <script src="js/survey.js"></script>

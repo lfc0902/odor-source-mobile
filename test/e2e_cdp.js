@@ -829,6 +829,154 @@ async function shot(cdp, filename) {
     await shot(cdp, '_e2e_landmark.png');
     report.landmarkGcj = { lat: tam[0], lon: tam[1] };
 
+    // 横切引导：风 270°（西风）→ 横切轴 0°（向北）；等级剖面 1/3/5/4/2 + 50 m 没闻到
+    const cwWeather = `{source:'手动输入', wind_speed_10m:2.5, wind_direction_10m:270,
+      desc:'', temperature_2m:null, relative_humidity_2m:null, history:null}`;
+    report.crosswind = JSON.parse(await evalJs(cdp, `(() => {
+      clearAll();
+      const o = { lat: 39.9042, lon: 116.4074 };
+      state.weather = ${cwWeather};
+      state.weatherAt = Date.now();
+      state.manualLocation = true;
+      state.lat = o.lat; state.lon = o.lon;
+      const btnDisabledBefore = document.getElementById('btnCrosswind').disabled;
+      startSurvey();
+      const surveyOn = !!state.survey;
+      // 冻结测试定位：后面手工设置 record 位置，别让 GPS watch 把它们拉回起点
+      if (state.survey && state.survey.watchId) {
+        try { state.survey.watchId.cancel(); } catch (_) { /* 忽略 */ }
+        state.survey.watchId = null;
+      }
+      startCrosswind();
+      const cw = state.crosswind;
+      const started = {
+        surveyOn, btnDisabledBefore,
+        cwOn: !!cw,
+        axisBearing: cw && cw.axisBearing,
+        cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
+        btnText: document.getElementById('btnCrosswind').innerText,
+        btnOn: document.getElementById('btnCrosswind').classList.contains('on'),
+        hasLine: !!state.cwLine && map.hasLayer(state.cwLine),
+        hasOrigin: !!state.cwOrigin && map.hasLayer(state.cwOrigin),
+        hasArrow: !!state.cwArrow && map.hasLayer(state.cwArrow),
+        recommendHidden: document.getElementById('recommend')
+          .classList.contains('hidden'),
+        recommendationCleared: !state.recommendation,
+        text: document.getElementById('crosswindText').innerText,
+      };
+      const push = (dist, level) => {
+        const p = GEO.destination(o.lat, o.lon, 0, dist);
+        state.lat = p[0]; state.lon = p[1];
+        selectLevel(level);
+        addRecord();
+      };
+      push(0, 1); push(10, 3); push(20, 5); push(30, 4); push(40, 2);
+      const p50 = GEO.destination(o.lat, o.lon, 0, 50);
+      state.lat = p50[0]; state.lon = p50[1];
+      addNoSmell();
+      refreshCrosswind();
+      const a = state.crosswind.analysis;
+      const prof = document.getElementById('crosswindProfile');
+      const analyzed = {
+        status: a.status,
+        maxLevel: a.maxLevel,
+        peakLevel: a.peak && a.peak.level,
+        peakCross: a.peak && a.peak.cross,
+        samples: a.samples.length,
+        odorBars: prof.querySelectorAll('.cw-bar').length,
+        peakBars: prof.querySelectorAll('.cw-bar.peak').length,
+        ticks: prof.querySelectorAll('.cw-tick').length,
+        peakLine: prof.querySelectorAll('.cw-peak-line').length,
+        text: document.getElementById('crosswindText').innerText,
+        badge: document.getElementById('crosswindBadge').innerText,
+        hasPeakMarker: !!state.cwPeak && map.hasLayer(state.cwPeak),
+        recommendStillHidden: document.getElementById('recommend')
+          .classList.contains('hidden'),
+        gradientHidden: document.getElementById('surveyGrad')
+          .classList.contains('hidden') && !state.gradientLayer,
+      };
+      return JSON.stringify({ started, analyzed });
+    })()`));
+
+    const cwStarted = report.crosswind.started;
+    const cwAnalyzed = report.crosswind.analyzed;
+    if (!cwStarted.surveyOn || !cwStarted.btnDisabledBefore || !cwStarted.cwOn ||
+        cwStarted.axisBearing !== 0) {
+      throw new Error('横切引导未正确开启: ' + JSON.stringify(cwStarted));
+    }
+    if (!cwStarted.cardVisible || !cwStarted.hasLine || !cwStarted.hasOrigin ||
+        !cwStarted.hasArrow) {
+      throw new Error('横切引导 UI/图层缺失: ' + JSON.stringify(cwStarted));
+    }
+    if (!cwStarted.recommendHidden || !cwStarted.recommendationCleared) {
+      throw new Error('横切期间「下一点建议」未隐藏: ' + JSON.stringify(cwStarted));
+    }
+    if (cwAnalyzed.status !== 'crossed' || cwAnalyzed.peakLevel !== 5 ||
+        Math.abs(cwAnalyzed.peakCross - 20) > 1.5) {
+      throw new Error('横切峰值/穿羽流判定错误: ' + JSON.stringify(cwAnalyzed));
+    }
+    if (cwAnalyzed.odorBars !== 5 || cwAnalyzed.peakBars !== 1 ||
+        cwAnalyzed.ticks !== 1 || cwAnalyzed.peakLine !== 1) {
+      throw new Error('横切剖面渲染错误: ' + JSON.stringify(cwAnalyzed));
+    }
+    if (!cwAnalyzed.hasPeakMarker || !/已穿过/.test(cwAnalyzed.text) ||
+        !/已穿过/.test(cwAnalyzed.badge)) {
+      throw new Error('横切峰值点/文案错误: ' + JSON.stringify(cwAnalyzed));
+    }
+    if (!cwAnalyzed.recommendStillHidden) {
+      throw new Error('横切记录后「下一点建议」又出现了');
+    }
+    if (!cwAnalyzed.gradientHidden) {
+      throw new Error('横切期间气味梯度箭头未隐藏');
+    }
+
+    await evalJs(cdp,
+      'document.getElementById("crosswind").scrollIntoView({block:"center"}); true');
+    await sleep(800);
+    await shot(cdp, '_e2e_crosswind.png');
+
+    report.crosswindLifecycle = JSON.parse(await evalJs(cdp, `(() => {
+      const before = {
+        dirSign: state.crosswind.dirSign,
+        linePt: state.cwLine.getLatLngs()[1],
+      };
+      flipCrosswind();
+      const after = {
+        dirSign: state.crosswind.dirSign,
+        linePt: state.cwLine.getLatLngs()[1],
+        arrow: !!state.cwArrow && map.hasLayer(state.cwArrow),
+        text: document.getElementById('crosswindText').innerText,
+        toast: document.getElementById('toast').innerText,
+      };
+      stopSurvey();
+      return JSON.stringify({
+        before, after,
+        stopped: !state.survey && !state.crosswind,
+        cardHidden: document.getElementById('crosswind')
+          .classList.contains('hidden'),
+        lineGone: !state.cwLine,
+        peakGone: !state.cwPeak,
+        btnDisabled: document.getElementById('btnCrosswind').disabled,
+        btnText: document.getElementById('btnCrosswind').innerText,
+      });
+    })()`));
+
+    const cwf = report.crosswindLifecycle;
+    if (cwf.before.dirSign !== 1 || cwf.after.dirSign !== -1) {
+      throw new Error('掉头未反转行走方向: ' + JSON.stringify(cwf));
+    }
+    // 起点固定，射线从北翻到南；经度几乎不变（子午线方向），只比较纬度
+    if (Math.abs(cwf.before.linePt.lat - cwf.after.linePt.lat) < 1e-4) {
+      throw new Error('掉头后横切射线未更新: ' + JSON.stringify(cwf));
+    }
+    if (!cwf.after.arrow || !/已越过峰值/.test(cwf.after.text)) {
+      throw new Error('掉头后箭头/状态文案错误: ' + JSON.stringify(cwf));
+    }
+    if (!cwf.stopped || !cwf.cardHidden || !cwf.lineGone || !cwf.peakGone ||
+        !cwf.btnDisabled || cwf.btnText !== '横切引导') {
+      throw new Error('结束巡测后横切未清理: ' + JSON.stringify(cwf));
+    }
+
     ws.close();
   } finally {
     // Edge 会派生子进程，child.kill()/taskkill 都可能杀不干净；

@@ -28,6 +28,15 @@ const CONFIG = {
     refreshWindDeg: 10,
     targetSampleCells: 6000,
   },
+  // 横切引导：垂直于风向横移，记录等级剖面找峰值
+  crosswind: {
+    axisOffsetDeg: 90,   // 横切轴 = 风向 + 90°
+    rayLengthM: 600,     // 射线基础长度（随行走进度延长）
+    promptStepM: 15,     // 每横移多少米提醒记录
+    windToleranceDeg: 15,// 参考风变化超过此值提示重新开始
+    maxAlongM: 30,       // 沿风向漂移超过此值提示走直线
+    minSampleGapM: 5,    // 「没闻到」点距上次采样的最小进度差
+  },
   // 气味等级 → 距污染源的大致距离区间（米）。经验值，均可调。
   levels: {
     1: { label: '勉强闻到', short: '勉强', near: 1500, far: 6000, color: '#38bdf8' },
@@ -71,6 +80,12 @@ const state = {
   recommendPrior: null, // 1 条记录时的单条先验缓存 {key, fusion}
   recommendLine: null,  // 建议点虚线
   recommendMarker: null,// 建议点标记
+  crosswind: null,      // 横切会话 {id, originLat, originLon, axisBearing, ...}
+  cwLine: null,         // 横切射线
+  cwArrow: null,        // 横切行走方向箭头
+  cwOrigin: null,       // 横切起点
+  cwPeak: null,         // 气味峰值点
+  lastCrosswindId: 0,
 };
 
 const CALIB_KEY = 'odor_calib_v1';
@@ -146,6 +161,15 @@ const els = {
   recommendGain: $('recommendGain'),
   recommendText: $('recommendText'),
   recommendHint: $('recommendHint'),
+  cwBtn: $('btnCrosswind'),
+  crosswind: $('crosswind'),
+  crosswindBadge: $('crosswindBadge'),
+  crosswindText: $('crosswindText'),
+  crosswindProfile: $('crosswindProfile'),
+  crosswindHint: $('crosswindHint'),
+  cwNoSmell: $('btnCwNoSmell'),
+  cwFlip: $('btnCwFlip'),
+  cwReset: $('btnCwReset'),
   surveyBanner: $('surveyBanner'),
   surveyBannerText: $('surveyBannerText'),
   exportCsv: $('btnExportCsv'),
@@ -774,6 +798,7 @@ async function refreshWeather(force = false) {
     els.windHint.classList.add('hidden');
     els.manual.classList.remove('hidden');
     setWarn(`天气接口失败（${e.message}）。可点「手动」输入风向风速。`, true);
+    refreshCrosswind();
     refreshRecommendation(true);
   }
 }
@@ -821,6 +846,7 @@ function renderWeather(cur) {
   } else {
     clearWarn();
   }
+  refreshCrosswind();
   refreshRecommendation(true);
 }
 
@@ -1255,6 +1281,14 @@ function addRecord() {
     accuracy: acc == null ? null : Math.round(acc),
     surveyId: state.survey ? state.survey.id : null,
   };
+  if (state.crosswind) {
+    const meta = crosswindMeta(lat, lon);
+    if (meta) {
+      rec.crosswind = meta;
+      state.crosswind.lastPromptProgress = state.crosswind.dirSign * meta.cross;
+    }
+    state.crosswind.due = false;
+  }
   buildRecordLayers(rec);
   state.records.push(rec);
 
@@ -1347,6 +1381,7 @@ function removeRecord(id) {
   updateFusion();
   saveSession();
   updateSurveyGradient();
+  refreshCrosswind(true);
   updateEvalUI();
 }
 
@@ -1361,6 +1396,7 @@ function focusRecord(r) {
 
 function clearAll() {
   if (state.survey) stopSurvey();
+  if (state.crosswind) stopCrosswind(false, true);
   els.survey.classList.remove('on');
   els.surveyBanner.classList.add('hidden');
   removeHeatmap();
@@ -1474,6 +1510,12 @@ function updateSurveyGradient() {
   const g = smellGradient(pts, { minDist: CONFIG.gradientMinDist });
   if (state.survey) state.survey.gradient = g;
   else if (state.lastSurvey) state.lastSurvey.gradient = g;
+  if (state.crosswind) {
+    // 横切模式下隐藏「气味增强方向」箭头与提示，避免与粉色横切箭头冲突
+    removeGradient();
+    els.surveyGrad.classList.add('hidden');
+    return;
+  }
   renderGradient(g, pts);
 }
 
@@ -1508,6 +1550,7 @@ function updateSurveyUI() {
       try { navigator.vibrate(80); } catch (_) { /* 忽略 */ }
     }
   }
+  refreshCrosswind();
   refreshRecommendation(false);
 }
 
@@ -1567,6 +1610,13 @@ function recResult(reason) {
 /** 计算/刷新下一点建议；缓存命中时只重渲染方向与距离 */
 function refreshRecommendation(force) {
   if (!state.survey) {
+    state.recommendation = null;
+    removeRecommendationLayers();
+    if (els.recommend) els.recommend.classList.add('hidden');
+    return;
+  }
+  if (state.crosswind) {
+    // 横切引导期间隐藏「下一点建议」，避免两套指引冲突
     state.recommendation = null;
     removeRecommendationLayers();
     if (els.recommend) els.recommend.classList.add('hidden');
@@ -1639,7 +1689,7 @@ const RECOMMEND_REASON_TEXT = {
 };
 
 function renderRecommendation() {
-  if (!state.survey || !els.recommend) {
+  if (!state.survey || state.crosswind || !els.recommend) {
     if (els.recommend) els.recommend.classList.add('hidden');
     removeRecommendationLayers();
     return;
@@ -1719,7 +1769,7 @@ function removeRecommendationLayers() {
 }
 
 function drawRecommendation(best) {
-  if (!state.survey || state.lat == null || state.lon == null) {
+  if (!state.survey || state.crosswind || state.lat == null || state.lon == null) {
     removeRecommendationLayers();
     return;
   }
@@ -1755,12 +1805,520 @@ function clearRecommendation() {
   if (els.recommend) els.recommend.classList.add('hidden');
 }
 
+/* ---------------- 横切引导（垂直风向横移 + 等级剖面 + 气味峰值） ---------------- */
+
+const CROSSWIND_STATUS = {
+  'no-samples': '等待记录',
+  'no-odor': '无气味',
+  rising: '寻找峰值',
+  'past-peak': '峰值后',
+  crossed: '已穿过',
+};
+
+/** 当前参考风：{bearing, speed, at}；缺风向返回 null */
+function crosswindWind() {
+  const w = state.weather;
+  const dir = w ? Number(w.wind_direction_10m) : NaN;
+  if (!Number.isFinite(dir)) return null;
+  return {
+    bearing: ((dir % 360) + 360) % 360,
+    speed: w.wind_speed_10m == null ? null : Number(w.wind_speed_10m),
+    at: state.weatherAt || 0,
+  };
+}
+
+function crosswindMeta(lat, lon) {
+  const cw = state.crosswind;
+  if (!cw) return null;
+  const off = CROSSWIND.project(
+    { lat, lon },
+    { lat: cw.originLat, lon: cw.originLon },
+    cw.axisBearing
+  );
+  if (!off) return null;
+  return { id: cw.id, cross: off.cross, along: off.along };
+}
+
+/** 横移距离的带符号显示：+ 朝 axisBearing（剖面 x 轴正向） */
+function fmtCross(cw, cross) {
+  const v = Number(cross) || 0;
+  return `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(0)}`;
+}
+
+function updateCrosswindEntry() {
+  if (!els.cwBtn) return;
+  els.cwBtn.disabled = !state.survey;
+  els.cwBtn.textContent = state.crosswind ? '退出横切' : '横切引导';
+  els.cwBtn.classList.toggle('on', !!state.crosswind);
+}
+
+function beginCrosswindSession(origin, wind) {
+  const id = Math.max(Date.now(), state.lastCrosswindId + 1);
+  state.lastCrosswindId = id;
+  state.crosswind = {
+    id,
+    startedAt: Date.now(),
+    originLat: origin.lat,
+    originLon: origin.lon,
+    axisBearing: (wind.bearing + CONFIG.crosswind.axisOffsetDeg) % 360,
+    windBearing: wind.bearing,
+    windSpeed: wind.speed,
+    windAt: wind.at,
+    dirSign: 1,
+    noSmell: [],
+    checkpointSeq: 0,
+    lastPromptProgress: 0,
+    due: false,
+    crossedToastShown: false,
+    analysis: null,
+  };
+}
+
+function startCrosswind() {
+  if (state.crosswind) { stopCrosswind(); return; }
+  if (!state.survey) {
+    showToast('请先开始巡测，再开启横切引导', 'err', 5200);
+    return;
+  }
+  const wind = crosswindWind();
+  if (!wind) {
+    showToast('缺少风向：先刷新天气或手动输入风向', 'err', 5200);
+    return;
+  }
+  if (state.lat == null || state.lon == null) {
+    showToast('正在定位，稍后再试', 'err', 5200);
+    return;
+  }
+  beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
+  clearRecommendation();
+  updateSurveyGradient(); // 隐藏气味梯度箭头与提示
+  els.crosswind.classList.remove('hidden');
+  updateCrosswindEntry();
+  refreshCrosswind(true);
+  showToast('横切引导已开启：沿粉色虚线垂直于风向横移', 'ok', 3600);
+  if (navigator.vibrate) {
+    try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
+  }
+}
+
+/** 结束横切；restoreRec=true 且仍在巡测时恢复「下一点建议」 */
+function stopCrosswind(restoreRec, silent) {
+  const had = !!state.crosswind;
+  state.crosswind = null;
+  removeCrosswindLayers();
+  if (els.crosswind) els.crosswind.classList.add('hidden');
+  updateCrosswindEntry();
+  if (had && !silent) showToast('横切引导已结束', 'ok', 2200);
+  if (restoreRec !== false && state.survey) {
+    updateSurveyGradient(); // 恢复气味增强方向
+    refreshRecommendation(true);
+  }
+}
+
+function resetCrosswind() {
+  if (!state.crosswind) return;
+  if (!state.survey) {
+    showToast('巡测已结束，无法重新开始横切', 'err');
+    return;
+  }
+  const wind = crosswindWind();
+  if (!wind) {
+    showToast('缺少当前风向，无法重新开始', 'err');
+    return;
+  }
+  if (state.lat == null || state.lon == null) {
+    showToast('正在定位，稍后再试', 'err');
+    return;
+  }
+  removeCrosswindLayers();
+  beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
+  refreshCrosswind(true);
+  showToast('已从当前位置重新开始横切（旧记录仍参与融合）', 'ok', 4000);
+}
+
+function flipCrosswind() {
+  const cw = state.crosswind;
+  if (!cw) return;
+  cw.dirSign *= -1;
+  cw.due = false;
+  cw.crossedToastShown = false;
+  let progress = 0;
+  if (state.lat != null && state.lon != null) {
+    const off = CROSSWIND.project(
+      { lat: state.lat, lon: state.lon },
+      { lat: cw.originLat, lon: cw.originLon },
+      cw.axisBearing
+    );
+    if (off) progress = cw.dirSign * off.cross;
+  }
+  cw.lastPromptProgress = progress;
+  refreshCrosswind(true);
+  const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
+  showToast(`已掉头：改沿${dirName(side)}方向横移`, 'ok', 2600);
+  if (navigator.vibrate) {
+    try { navigator.vibrate(60); } catch (_) { /* 忽略 */ }
+  }
+}
+
+function addNoSmell() {
+  const cw = state.crosswind;
+  if (!cw) return;
+  if (state.lat == null || state.lon == null) {
+    showToast('正在定位，稍后再试', 'err');
+    return;
+  }
+  const off = CROSSWIND.project(
+    { lat: state.lat, lon: state.lon },
+    { lat: cw.originLat, lon: cw.originLon },
+    cw.axisBearing
+  );
+  if (!off) return;
+  const progress = cw.dirSign * off.cross;
+  const tooClose = crosswindSamples(cw).some(
+    (s) => Math.abs(cw.dirSign * s.cross - progress) < CONFIG.crosswind.minSampleGapM
+  );
+  if (tooClose) {
+    showToast('离上次采样太近，先往前走一段再标记', 'err', 2800);
+    return;
+  }
+  cw.noSmell.push({
+    id: ++cw.checkpointSeq,
+    kind: 'none',
+    level: 0,
+    lat: state.lat,
+    lon: state.lon,
+    cross: off.cross,
+    along: off.along,
+    time: Date.now(),
+  });
+  cw.due = false;
+  cw.lastPromptProgress = progress;
+  refreshCrosswind(true);
+  showToast('已标记：这段没闻到（仅横切剖面，不参与融合）', 'ok', 3600);
+}
+
+/** 横切会话样本：本会话的气味记录 + 本地「没闻到」点 */
+function crosswindSamples(cw) {
+  if (!cw) return [];
+  const out = [];
+  state.records.forEach((r) => {
+    if (r.crosswind && r.crosswind.id === cw.id) {
+      out.push({
+        id: 'r' + r.id,
+        kind: 'odor',
+        level: r.level,
+        lat: r.lat,
+        lon: r.lon,
+        cross: r.crosswind.cross,
+        along: r.crosswind.along,
+        time: r.time ? +new Date(r.time) : 0,
+      });
+    }
+  });
+  cw.noSmell.forEach((n) => {
+    out.push({
+      id: 'n' + n.id,
+      kind: 'none',
+      level: 0,
+      lat: n.lat,
+      lon: n.lon,
+      cross: n.cross,
+      along: n.along,
+      time: n.time || 0,
+    });
+  });
+  return out.sort((a, b) => a.time - b.time);
+}
+
+function refreshCrosswind() {
+  const cw = state.crosswind;
+  if (!cw) {
+    if (els.crosswind) els.crosswind.classList.add('hidden');
+    updateCrosswindEntry();
+    return;
+  }
+  if (!state.survey) {
+    stopCrosswind(false, true);
+    return;
+  }
+
+  let progress = null;
+  let along = null;
+  if (state.lat != null && state.lon != null) {
+    const off = CROSSWIND.project(
+      { lat: state.lat, lon: state.lon },
+      { lat: cw.originLat, lon: cw.originLon },
+      cw.axisBearing
+    );
+    if (off) {
+      progress = cw.dirSign * off.cross;
+      along = off.along;
+      const accOk = state.accuracy == null || state.accuracy <= CONFIG.surveyMaxAcc;
+      if (accOk && progress - cw.lastPromptProgress >= CONFIG.crosswind.promptStepM) {
+        cw.lastPromptProgress = progress;
+        if (!cw.due) {
+          cw.due = true;
+          if (navigator.vibrate) {
+            try { navigator.vibrate(80); } catch (_) { /* 忽略 */ }
+          }
+        }
+      }
+    }
+  }
+
+  const analysis = CROSSWIND.analyze({
+    samples: crosswindSamples(cw),
+    dirSign: cw.dirSign,
+    origin: { lat: cw.originLat, lon: cw.originLon },
+    axisBearing: cw.axisBearing,
+  });
+  cw.analysis = analysis;
+
+  const nowWind = crosswindWind();
+  const windChange = nowWind ? FUSION.angDiff(cw.windBearing, nowWind.bearing) : null;
+  const ageMs = nowWind && nowWind.at ? Date.now() - nowWind.at : null;
+
+  if (analysis.status === 'crossed' && !cw.crossedToastShown) {
+    cw.crossedToastShown = true;
+    showToast(
+      `已穿过羽流：峰值等级 ${analysis.peak.level}（横移 ${fmtCross(cw, analysis.peak.cross)} 米）`,
+      'ok', 4400
+    );
+    if (navigator.vibrate) {
+      try { navigator.vibrate([40, 60, 40]); } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  drawCrosswindLayers(cw, analysis, progress);
+  renderCrosswind(cw, analysis, { progress, along, wind: nowWind, windChange, ageMs });
+  els.crosswind.classList.remove('hidden');
+  updateCrosswindEntry();
+}
+
+function renderCrosswind(cw, a, view) {
+  const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
+  const sideName = dirName(side);
+
+  if (els.crosswindBadge) {
+    els.crosswindBadge.textContent = CROSSWIND_STATUS[a.status] || '等待记录';
+    els.crosswindBadge.classList.toggle('dim', a.status === 'no-samples');
+  }
+
+  const parts = [];
+  parts.push(`沿 <b>${sideName}</b>（${Math.round(side)}°）横移 · 与风向垂直`);
+  if (view.progress != null) {
+    parts.push(
+      `已横移 <b>${Math.abs(view.progress).toFixed(0)} 米</b>` +
+      (cw.due ? ' · <span class="crosswind-warn">该记录当前等级了</span>' : '')
+    );
+  } else {
+    parts.push('正在定位…');
+  }
+  if (view.wind) {
+    const age = view.ageMs != null ? Math.round(view.ageMs / 60000) : null;
+    parts.push(
+      `参考风：${dirName(cw.windBearing)} ${Math.round(cw.windBearing)}°` +
+      (cw.windSpeed != null ? ` · ${cw.windSpeed.toFixed(1)} m/s` : '') +
+      (age != null ? ` · ${age} 分钟前` : '')
+    );
+    if (view.windChange != null &&
+        view.windChange > CONFIG.crosswind.windToleranceDeg) {
+      parts.push(
+        `<span class="crosswind-warn">参考风已变化 ${Math.round(view.windChange)}°，` +
+        '建议点「重新开始」</span>'
+      );
+    }
+    if (view.ageMs != null && view.ageMs > CONFIG.weatherMaxAgeMs) {
+      parts.push(
+        `<span class="crosswind-warn">气象数据已 ${Math.round(view.ageMs / 60000)} ` +
+        '分钟未更新，建议刷新天气</span>'
+      );
+    }
+  } else {
+    parts.push('<span class="crosswind-warn">当前风向不可用，仍按开始时风向引导</span>');
+  }
+  if (view.along != null && Math.abs(view.along) > CONFIG.crosswind.maxAlongM) {
+    parts.push(
+      `<span class="crosswind-warn">偏离横切线 ${Math.abs(view.along).toFixed(0)} 米` +
+      '（沿风向），请回到粉色虚线</span>'
+    );
+  }
+
+  if (a.status === 'no-samples') {
+    parts.push('闻到气味后选等级提交，每 15 米提醒一次。');
+  } else if (a.status === 'no-odor') {
+    parts.push('还没闻到：继续横移；若整段都没有，可「掉头」换一侧。');
+  } else if (a.status === 'rising') {
+    parts.push(a.peakAtEnd
+      ? `当前是已测最高等级（等级 ${a.peak.level}）：继续走，观察何时减弱。`
+      : '气味在增强：继续沿此方向走并采样。');
+  } else if (a.status === 'past-peak') {
+    parts.push(
+      `已越过峰值（等级 ${a.peak.level}，横移 ${fmtCross(cw, a.peak.cross)} 米）：` +
+      '气味在减弱，继续走到没味并点「这段没闻到」确认穿过。'
+    );
+  } else if (a.status === 'crossed') {
+    parts.push(
+      `已穿过羽流：峰值等级 ${a.peak.level}，横移 ${fmtCross(cw, a.peak.cross)} 米。` +
+      '可掉头复测，或结束横切沿上风方向追源。'
+    );
+  }
+
+  els.crosswindText.innerHTML = parts.join('<br>');
+  els.crosswindText.classList.toggle('due', !!cw.due);
+  renderCrosswindProfile(cw, a);
+  if (els.crosswindHint) {
+    els.crosswindHint.innerHTML =
+      '横切只帮助确定羽流中心线；<b>等级为嗅辨主观评级（1–5），不是仪器浓度</b>。' +
+      '峰值是观测点，不是污染源。';
+  }
+}
+
+function renderCrosswindProfile(cw, a) {
+  const box = els.crosswindProfile;
+  if (!box) return;
+  box.innerHTML = '';
+  const samples = a.samples || [];
+  if (!samples.length) {
+    const empty = document.createElement('div');
+    empty.className = 'cw-empty';
+    empty.textContent = '记录气味等级后，这里显示横移剖面';
+    box.appendChild(empty);
+    return;
+  }
+
+  let min = Math.min(0, ...samples.map((s) => s.cross));
+  let max = Math.max(0, ...samples.map((s) => s.cross));
+  if (max - min < 20) { min -= 10; max += 10; }
+  const pad = Math.max(5, (max - min) * 0.05);
+  min -= pad;
+  max += pad;
+  const x = (cross) => ((cross - min) / (max - min)) * 100;
+
+  const zero = document.createElement('div');
+  zero.className = 'cw-zero';
+  zero.style.left = x(0) + '%';
+  box.appendChild(zero);
+  if (a.peak) {
+    const pl = document.createElement('div');
+    pl.className = 'cw-peak-line';
+    pl.style.left = x(a.peak.cross) + '%';
+    box.appendChild(pl);
+  }
+
+  samples.forEach((s) => {
+    if (s.level > 0) {
+      const bar = document.createElement('div');
+      bar.className = 'cw-bar' + (s.isPeak ? ' peak' : '');
+      bar.style.left = x(s.cross) + '%';
+      bar.style.height = Math.max(8, (s.level / 5) * 58) + 'px';
+      const cfg = CONFIG.levels[s.level];
+      if (cfg) bar.style.background = cfg.color;
+      bar.title = `横移 ${fmtCross(cw, s.cross)} 米 · 等级 ${s.level}`;
+      box.appendChild(bar);
+    } else {
+      const tick = document.createElement('div');
+      tick.className = 'cw-tick';
+      tick.style.left = x(s.cross) + '%';
+      tick.title = `横移 ${fmtCross(cw, s.cross)} 米 · 没闻到`;
+      box.appendChild(tick);
+    }
+  });
+
+  const axis = document.createElement('div');
+  axis.className = 'cw-axis';
+  const a1 = document.createElement('span');
+  a1.textContent = `${Math.round(min)} m`;
+  const a2 = document.createElement('span');
+  a2.textContent = `+ 为${dirName(cw.axisBearing)}方向`;
+  const a3 = document.createElement('span');
+  a3.textContent = `+${Math.round(max)} m`;
+  axis.append(a1, a2, a3);
+  box.appendChild(axis);
+}
+
+function drawCrosswindLayers(cw, analysis, progress) {
+  if (!cw) return;
+  const origin = { lat: cw.originLat, lon: cw.originLon };
+  const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
+  const len = Math.max(
+    CONFIG.crosswind.rayLengthM,
+    Math.abs(progress || 0) + 200
+  );
+  const end = GEO.destination(origin.lat, origin.lon, side, len);
+  const linePts = [toDisp(origin.lat, origin.lon), toDisp(end[0], end[1])];
+  if (!state.cwLine) {
+    state.cwLine = L.polyline(linePts, {
+      color: '#f472b6', weight: 3, opacity: 0.9,
+      dashArray: '8 8', interactive: false,
+    }).addTo(map);
+  } else {
+    state.cwLine.setLatLngs(linePts);
+  }
+
+  const oDisp = toDisp(origin.lat, origin.lon);
+  if (!state.cwOrigin) {
+    state.cwOrigin = L.circleMarker(oDisp, {
+      radius: 5, color: '#f472b6', weight: 2,
+      fillColor: '#f472b6', fillOpacity: 1, interactive: false,
+    }).addTo(map);
+    state.cwOrigin.bindTooltip('横切起点', { direction: 'top' });
+  } else {
+    state.cwOrigin.setLatLng(oDisp);
+  }
+
+  const arrowAt = GEO.destination(origin.lat, origin.lon, side, 80);
+  const icon = L.divIcon({
+    className: 'cw-arrow',
+    html: `<div class="cw-arrow-glyph" style="transform:rotate(${side.toFixed(1)}deg)">▲</div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+  });
+  if (!state.cwArrow) {
+    state.cwArrow = L.marker(toDisp(arrowAt[0], arrowAt[1]), {
+      icon, interactive: false, keyboard: false,
+    }).addTo(map);
+  } else {
+    state.cwArrow.setLatLng(toDisp(arrowAt[0], arrowAt[1]));
+    state.cwArrow.setIcon(icon);
+  }
+
+  const peak = analysis.peak;
+  if (peak && Number.isFinite(Number(peak.lat)) && Number.isFinite(Number(peak.lon))) {
+    const ll = toDisp(Number(peak.lat), Number(peak.lon));
+    const tip = `气味峰值：等级 ${peak.level} · 横移 ${fmtCross(cw, peak.cross)} 米（不是污染源）`;
+    if (!state.cwPeak) {
+      state.cwPeak = L.circleMarker(ll, {
+        radius: 7, color: '#f472b6', weight: 2,
+        fillColor: '#f472b6', fillOpacity: 0.95, interactive: false,
+      }).addTo(map);
+      state.cwPeak.bindTooltip(tip, { direction: 'top' });
+    } else {
+      state.cwPeak.setLatLng(ll);
+      state.cwPeak.setTooltipContent(tip);
+    }
+  } else if (state.cwPeak) {
+    map.removeLayer(state.cwPeak);
+    state.cwPeak = null;
+  }
+}
+
+function removeCrosswindLayers() {
+  ['cwLine', 'cwArrow', 'cwOrigin', 'cwPeak'].forEach((k) => {
+    if (state[k]) {
+      map.removeLayer(state[k]);
+      state[k] = null;
+    }
+  });
+}
+
 function onSurveyPos(pos) {
   const s = state.survey;
   if (!s) return;
   const { latitude, longitude, accuracy } = pos.coords;
   const acc = accuracy == null ? null : accuracy;
   applyFix(latitude, longitude, acc);
+  refreshCrosswind(); // 横切：更新已横移距离、提醒与剖面
   refreshRecommendation(false); // 走动后更新建议方向与距离（内部按 25 m 节流）
   s.lastAcc = acc;
   s.lastFixAt = Date.now();
@@ -1834,6 +2392,7 @@ function startSurvey() {
   els.surveyBtn.classList.add('on');
   els.survey.classList.add('on');
   refreshWeather(false);
+  updateCrosswindEntry();
   updateSurveyUI();
   refreshRecommendation(true);
   showToast('巡测已开始：走动中每隔约 45 秒评一次气味', 'ok');
@@ -1864,7 +2423,9 @@ function stopSurvey() {
     lon: ref ? ref.lon : state.lon,
   };
   state.survey = null;
+  stopCrosswind(false, true);
   clearRecommendation();
+  updateCrosswindEntry();
   els.surveyBtn.textContent = '开始巡测';
   els.surveyBtn.classList.remove('on');
   els.survey.classList.remove('on');
@@ -2213,6 +2774,10 @@ els.calib.addEventListener('click', toggleCalibration);
 els.fusionToggle.addEventListener('click', toggleHeat);
 els.fusionFocus.addEventListener('click', focusFusion);
 els.surveyBtn.addEventListener('click', startSurvey);
+els.cwBtn.addEventListener('click', startCrosswind);
+els.cwNoSmell.addEventListener('click', addNoSmell);
+els.cwFlip.addEventListener('click', flipCrosswind);
+els.cwReset.addEventListener('click', resetCrosswind);
 els.exportCsv.addEventListener('click', exportRecordsCsv);
 els.exportGeo.addEventListener('click', exportGeoJson);
 els.exportRetry.addEventListener('click', retryExport);
@@ -2248,6 +2813,7 @@ updateSubmitState();
 updateCalibButton();
 updateEvalUI();
 renderFusion();
+updateCrosswindEntry();
 
 if (/MicroMessenger/i.test(navigator.userAgent)) {
   els.envHint.textContent =
