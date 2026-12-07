@@ -124,6 +124,13 @@ async function shot(cdp, filename) {
     });
     await cdp.send('Page.navigate', { url: BASE + (BASE.includes('?') ? '&' : '?') + 't=' + Date.now() });
     await sleep(2500);
+    // 线上网络较慢时 app.js 可能还没执行完，等待主脚本就绪再继续，避免误报
+    for (let i = 0; i < 60; i++) {
+      const ready = await evalJs(cdp,
+        'typeof stopGeoWatch === "function" && typeof state !== "undefined"');
+      if (ready) break;
+      await sleep(250);
+    }
 
     report.viewport = await evalJs(cdp, 'innerWidth + "x" + innerHeight');
     report.leafletLoaded = await evalJs(cdp, 'typeof L !== "undefined"');
