@@ -1040,28 +1040,10 @@ function renderPeakMarker() {
     const wdRound = Math.round(wd) % 360;
     tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
       '° 吹来，吹向' + dirName(toB) + '</div>';
-    tip += '<div class="peak-tip-note">蓝箭头=上风（来风侧） · 虚线=羽流去向</div>';
+    tip += '<div class="peak-tip-note">虚线=气味羽流扩散方向（无箭头）</div>';
 
-    // 上风箭头：和天气栏同一约定（指向来风/上风侧），避免两个箭头方向相反造成误解
-    const upEnd = destination(f.peak.lat, f.peak.lon, wd, 80);
-    const upEndLL = toDisp(upEnd[0], upEnd[1]);
-    const upLine = L.polyline([peakLL, upEndLL], {
-      color: '#38bdf8',
-      weight: 2.5,
-      opacity: 0.95,
-      interactive: false,
-    });
-    const upArrow = L.marker(upEndLL, {
-      icon: L.divIcon({
-        className: 'peak-wind-icon',
-        html: '<span class="peak-wind-arrow" style="transform:rotate(' + wd + 'deg)">' +
-          windArrowSvg('peak-wind-svg') + '</span>',
-        iconSize: [18, 18],
-        iconAnchor: [9, 9],
-      }),
-      interactive: false,
-    });
-    // 下风向羽流：只画虚线，不加箭头，避免与“上风箭头”方向相反
+    // 泄漏点处不再画风向箭头：向上（来风侧）的箭头容易被误读成羽流方向。
+    // 只保留下风向虚线，表示气味往哪边扩散。
     const downEnd = destination(f.peak.lat, f.peak.lon, toB, 160);
     const downEndLL = toDisp(downEnd[0], downEnd[1]);
     const plume = L.polyline([peakLL, downEndLL], {
@@ -1071,7 +1053,7 @@ function renderPeakMarker() {
       dashArray: '4 7',
       interactive: false,
     });
-    state.peakWind = L.layerGroup([plume, upLine, upArrow]).addTo(map);
+    state.peakWind = L.layerGroup([plume]).addTo(map);
   }
   // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
   state.peakMarker.bindTooltip(tip, {

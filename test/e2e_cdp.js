@@ -283,7 +283,8 @@ async function shot(cdp, filename) {
       const last = state.records[state.records.length - 1];
       const pRel = last && f ? FUSION.rel(last.lat, last.lon, f.peak.lat, f.peak.lon) : null;
       const peakTip = document.querySelector('.peak-tip');
-      const peakArrow = document.querySelector('.peak-wind-arrow');
+      const plumeLayers = state.peakWind && state.peakWind.getLayers
+        ? state.peakWind.getLayers() : [];
       return JSON.stringify({
         records: state.records.length,
         visible: !document.getElementById('fusion').classList.contains('hidden'),
@@ -297,7 +298,10 @@ async function shot(cdp, filename) {
         peakWind: {
           hasLayer: !!state.peakWind && map.hasLayer(state.peakWind),
           text: peakTip ? peakTip.innerText : '',
-          arrow: peakArrow ? peakArrow.style.transform : '',
+          // 泄漏点上不应再有箭头（向上/向下的都容易误导）；只保留无箭头的虚线羽流
+          hasArrow: !!document.querySelector('.peak-wind-icon'),
+          hasDashedPlume: plumeLayers.some(
+            (l) => l.options && !!l.options.dashArray),
         },
         area50: f && f.region50.area,
         area80: f && f.region80.area,
@@ -310,9 +314,11 @@ async function shot(cdp, filename) {
     if (!report.fusion.peakWind.hasLayer ||
         !/上风侧/.test(report.fusion.peakWind.text) ||
         !/吹向/.test(report.fusion.peakWind.text) ||
-        !/蓝箭头=上风/.test(report.fusion.peakWind.text) ||
-        !/rotate\(90deg\)/.test(report.fusion.peakWind.arrow || '')) {
-      throw new Error('最可能点缺少风向标注: ' + JSON.stringify(report.fusion.peakWind));
+        !/羽流/.test(report.fusion.peakWind.text) ||
+        report.fusion.peakWind.hasArrow ||
+        !report.fusion.peakWind.hasDashedPlume) {
+      throw new Error('最可能点标注不正确（应为文字风向+无箭头虚线羽流）: ' +
+        JSON.stringify(report.fusion.peakWind));
     }
     await sleep(1200);
     await shot(cdp, '_e2e_fusion.png');

@@ -148,18 +148,6 @@ html, body {
 .peak-tip-title { font-weight: 600; color: #fff; }
 .peak-tip-wind { color: var(--accent); margin-top: 1px; }
 .peak-tip-note { color: var(--muted); font-size: 10px; margin-top: 1px; }
-.peak-wind-icon { background: none; border: none; }
-.peak-wind-arrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  color: var(--accent);
-  transform-origin: 50% 50%;
-  filter: drop-shadow(0 0 2px rgba(0, 0, 0, .9));
-}
-.peak-wind-svg { display: block; width: 15px; height: 15px; fill: currentColor; }
 .btns { display: flex; gap: 6px; flex: 0 0 auto; }
 
 .manual {
