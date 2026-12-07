@@ -880,7 +880,17 @@ function renderWeather(cur) {
   const ws = cur.wind_speed_10m;
   const wd = cur.wind_direction_10m;
   if (wd != null && ws != null) {
-    parts.push(`风：<b>${dirName(wd)}风 ${Math.round(wd)}°</b>，${ws.toFixed(1)} m/s`);
+    // 气象风向 = 风的来向：箭头指向来风方向，也就是污染源可能所在的上风侧
+    const wdNorm = ((Number(wd) % 360) + 360) % 360;
+    const wdRound = Math.round(wdNorm) % 360;
+    parts.push(
+      `风：<b>${dirName(wdNorm)}风 ${wdRound}°</b>` +
+      `<span class="wind-arrow" data-bearing="${wdRound}"` +
+      ` style="transform:rotate(${wdRound}deg)"` +
+      ` title="箭头指向来风方向（污染源可能在上风一侧）"` +
+      ` aria-label="上风方向">↑</span>` +
+      `<span class="wind-arrow-label">上风</span>，${ws.toFixed(1)} m/s`
+    );
   } else {
     parts.push('风：无有效数据');
   }

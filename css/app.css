@@ -112,6 +112,24 @@ html, body {
 .weather { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
 .weather b { color: var(--text); font-weight: 600; }
 .weather .src { font-size: 11px; opacity: .75; }
+.wind-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  margin: 0 3px 0 5px;
+  border-radius: 50%;
+  background: rgba(56, 189, 248, .16);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -1px;
+  transform-origin: 50% 50%;
+  transition: transform .3s ease;
+}
+.wind-arrow-label { font-size: 11px; color: var(--accent); opacity: .9; }
 .btns { display: flex; gap: 6px; flex: 0 0 auto; }
 
 .manual {

@@ -234,15 +234,28 @@ async function shot(cdp, filename) {
       selectLevel(3);
       addRecord();
       const r = state.records[state.records.length - 1];
+      const arrow = document.querySelector('#weatherText .wind-arrow');
+      const arrowLabel = document.querySelector('#weatherText .wind-arrow-label');
       return JSON.stringify({
         source: src, text: txt,
         bearing: r && r.bearing, windSpeed: r && r.windSpeed,
+        windArrow: arrow ? {
+          bearing: arrow.dataset.bearing,
+          transform: arrow.style.transform,
+          label: arrowLabel && arrowLabel.innerText,
+        } : null,
         records: state.records.length,
         manualHidden: document.getElementById('manual').classList.contains('hidden'),
         summary: document.getElementById('summary').innerText,
       });
     })()`);
     report.manual = JSON.parse(manual);
+    if (!report.manual.windArrow ||
+        report.manual.windArrow.bearing !== '90' ||
+        !/rotate\(90deg\)/.test(report.manual.windArrow.transform || '') ||
+        report.manual.windArrow.label !== '上风') {
+      throw new Error('风向箭头缺失或朝向错误: ' + JSON.stringify(report.manual));
+    }
     await shot(cdp, '_e2e_manual.png');
     await evalJs(cdp, 'clearAll(); true');
     report.recordsAfterManualClear = await evalJs(cdp, 'state.records.length');
