@@ -888,16 +888,11 @@ function renderWeather(cur) {
   const ws = cur.wind_speed_10m;
   const wd = cur.wind_direction_10m;
   if (wd != null && ws != null) {
-    // 气象风向 = 风的来向：箭头指向来风方向，也就是污染源可能所在的上风侧
+    // 气象风向 = 风的来向；天气栏只用文字，不放箭头（箭头只放在地图泄漏点上）
     const wdNorm = ((Number(wd) % 360) + 360) % 360;
     const wdRound = Math.round(wdNorm) % 360;
     parts.push(
-      `风：<b>${dirName(wdNorm)}风 ${wdRound}°</b>` +
-      `<span class="wind-arrow" data-bearing="${wdRound}"` +
-      ` style="transform:rotate(${wdRound}deg)"` +
-      ` title="箭头指向来风方向（污染源可能在上风一侧）"` +
-      ` aria-label="上风方向">` + windArrowSvg('wind-arrow-svg') + `</span>` +
-      `<span class="wind-arrow-label">上风</span>，${ws.toFixed(1)} m/s`
+      `风：<b>${dirName(wdNorm)}风 ${wdRound}°</b>，${ws.toFixed(1)} m/s`
     );
   } else {
     parts.push('风：无有效数据');
@@ -1040,20 +1035,28 @@ function renderPeakMarker() {
     const wdRound = Math.round(wd) % 360;
     tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
       '° 吹来，吹向' + dirName(toB) + '</div>';
-    tip += '<div class="peak-tip-note">虚线=气味羽流扩散方向（无箭头）</div>';
+    tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
 
-    // 泄漏点处不再画风向箭头：向上（来风侧）的箭头容易被误读成羽流方向。
-    // 只保留下风向虚线，表示气味往哪边扩散。
-    const downEnd = destination(f.peak.lat, f.peak.lon, toB, 160);
+    // 泄漏点上的箭头只表示羽流去向（下风向），不画指向上风的箭头
+    const downEnd = destination(f.peak.lat, f.peak.lon, toB, 120);
     const downEndLL = toDisp(downEnd[0], downEnd[1]);
-    const plume = L.polyline([peakLL, downEndLL], {
+    const line = L.polyline([peakLL, downEndLL], {
       color: '#38bdf8',
-      weight: 1.5,
-      opacity: 0.55,
-      dashArray: '4 7',
+      weight: 2.5,
+      opacity: 0.95,
       interactive: false,
     });
-    state.peakWind = L.layerGroup([plume]).addTo(map);
+    const arrow = L.marker(downEndLL, {
+      icon: L.divIcon({
+        className: 'peak-wind-icon',
+        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
+          windArrowSvg('peak-wind-svg') + '</span>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      }),
+      interactive: false,
+    });
+    state.peakWind = L.layerGroup([line, arrow]).addTo(map);
   }
   // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
   state.peakMarker.bindTooltip(tip, {

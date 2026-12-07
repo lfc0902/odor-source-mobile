@@ -241,27 +241,21 @@ async function shot(cdp, filename) {
       selectLevel(3);
       addRecord();
       const r = state.records[state.records.length - 1];
-      const arrow = document.querySelector('#weatherText .wind-arrow');
-      const arrowLabel = document.querySelector('#weatherText .wind-arrow-label');
       return JSON.stringify({
         source: src, text: txt,
         bearing: r && r.bearing, windSpeed: r && r.windSpeed,
-        windArrow: arrow ? {
-          bearing: arrow.dataset.bearing,
-          transform: arrow.style.transform,
-          label: arrowLabel && arrowLabel.innerText,
-        } : null,
+        // 天气栏只显示文字风向，不再放箭头；箭头只出现在地图泄漏点上
+        hasWeatherArrow: !!document.querySelector('#weatherText .wind-arrow'),
         records: state.records.length,
         manualHidden: document.getElementById('manual').classList.contains('hidden'),
         summary: document.getElementById('summary').innerText,
       });
     })()`);
     report.manual = JSON.parse(manual);
-    if (!report.manual.windArrow ||
-        report.manual.windArrow.bearing !== '90' ||
-        !/rotate\(90deg\)/.test(report.manual.windArrow.transform || '') ||
-        report.manual.windArrow.label !== '上风') {
-      throw new Error('风向箭头缺失或朝向错误: ' + JSON.stringify(report.manual));
+    if (report.manual.hasWeatherArrow ||
+        report.manual.bearing !== 90 ||
+        !/东风 90°/.test(report.manual.text || '')) {
+      throw new Error('天气栏风向文字或箭头状态错误: ' + JSON.stringify(report.manual));
     }
     await shot(cdp, '_e2e_manual.png');
     await evalJs(cdp, 'clearAll(); true');
@@ -283,8 +277,7 @@ async function shot(cdp, filename) {
       const last = state.records[state.records.length - 1];
       const pRel = last && f ? FUSION.rel(last.lat, last.lon, f.peak.lat, f.peak.lon) : null;
       const peakTip = document.querySelector('.peak-tip');
-      const plumeLayers = state.peakWind && state.peakWind.getLayers
-        ? state.peakWind.getLayers() : [];
+      const peakArrow = document.querySelector('.peak-wind-arrow');
       return JSON.stringify({
         records: state.records.length,
         visible: !document.getElementById('fusion').classList.contains('hidden'),
@@ -298,10 +291,9 @@ async function shot(cdp, filename) {
         peakWind: {
           hasLayer: !!state.peakWind && map.hasLayer(state.peakWind),
           text: peakTip ? peakTip.innerText : '',
-          // 泄漏点上不应再有箭头（向上/向下的都容易误导）；只保留无箭头的虚线羽流
-          hasArrow: !!document.querySelector('.peak-wind-icon'),
-          hasDashedPlume: plumeLayers.some(
-            (l) => l.options && !!l.options.dashArray),
+          // 地图泄漏点上保留箭头，方向=羽流去向（下风向）
+          hasArrow: !!peakArrow,
+          arrow: peakArrow ? peakArrow.style.transform : '',
         },
         area50: f && f.region50.area,
         area80: f && f.region80.area,
@@ -314,10 +306,10 @@ async function shot(cdp, filename) {
     if (!report.fusion.peakWind.hasLayer ||
         !/上风侧/.test(report.fusion.peakWind.text) ||
         !/吹向/.test(report.fusion.peakWind.text) ||
-        !/羽流/.test(report.fusion.peakWind.text) ||
-        report.fusion.peakWind.hasArrow ||
-        !report.fusion.peakWind.hasDashedPlume) {
-      throw new Error('最可能点标注不正确（应为文字风向+无箭头虚线羽流）: ' +
+        !/羽流去向/.test(report.fusion.peakWind.text) ||
+        !report.fusion.peakWind.hasArrow ||
+        !/rotate\(270deg\)/.test(report.fusion.peakWind.arrow || '')) {
+      throw new Error('最可能点箭头不正确（应为指向下风的羽流箭头）: ' +
         JSON.stringify(report.fusion.peakWind));
     }
     await sleep(1200);

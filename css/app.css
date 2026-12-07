@@ -112,23 +112,6 @@ html, body {
 .weather { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
 .weather b { color: var(--text); font-weight: 600; }
 .weather .src { font-size: 11px; opacity: .75; }
-.wind-arrow {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin: 0 3px 0 5px;
-  border-radius: 50%;
-  background: rgba(56, 189, 248, .16);
-  color: var(--accent);
-  line-height: 1;
-  vertical-align: -1px;
-  transform-origin: 50% 50%;
-  transition: transform .3s ease;
-}
-.wind-arrow-svg { display: block; width: 14px; height: 14px; fill: currentColor; }
-.wind-arrow-label { font-size: 11px; color: var(--accent); opacity: .9; }
 
 /* 最可能泄漏点（上风侧）的常驻风向标签与下风向箭头 */
 .peak-tip {
@@ -148,6 +131,18 @@ html, body {
 .peak-tip-title { font-weight: 600; color: #fff; }
 .peak-tip-wind { color: var(--accent); margin-top: 1px; }
 .peak-tip-note { color: var(--muted); font-size: 10px; margin-top: 1px; }
+.peak-wind-icon { background: none; border: none; }
+.peak-wind-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+  transform-origin: 50% 50%;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, .9));
+}
+.peak-wind-svg { display: block; width: 15px; height: 15px; fill: currentColor; }
 .btns { display: flex; gap: 6px; flex: 0 0 auto; }
 
 .manual {
