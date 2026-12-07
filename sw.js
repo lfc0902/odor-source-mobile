@@ -1,7 +1,7 @@
 /* 离线壳：缓存页面与静态资源；天气和地图瓦片仍走网络 */
 'use strict';
 
-const CACHE = 'odor-mvp-v13';
+const CACHE = 'odor-mvp-v14';
 const ASSETS = [
   './',
   'index.html',
@@ -56,6 +56,9 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   // 只处理本站静态资源；Open-Meteo、高德瓦片等跨域请求直接放行
   if (url.origin !== self.location.origin) return;
+
+  // 安卓安装包（约 5 MB）不经过 SW，避免塞进离线缓存
+  if (url.pathname.endsWith('.apk')) return;
 
   if (req.mode === 'navigate') {
     // 页面：网络优先，断网回退缓存

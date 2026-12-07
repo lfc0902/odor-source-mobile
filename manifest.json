@@ -1,6 +1,6 @@
 {
-  "name": "嗅辨溯源",
-  "short_name": "嗅辨溯源",
+  "name": "嗅探精灵",
+  "short_name": "嗅探精灵",
   "description": "根据气味描述与当地气象，粗略定位污染源方位",
   "lang": "zh-CN",
   "start_url": "./",

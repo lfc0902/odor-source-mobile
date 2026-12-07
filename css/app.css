@@ -465,6 +465,14 @@ html, body {
 }
 .export-note .export-actions { margin-top: 7px; }
 .eval-panel { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.dl-row { margin-top: 8px; align-items: center; }
+.dl-row a {
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, .55);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
 .eval-hint { font-size: 11px; line-height: 1.5; color: var(--muted); margin-bottom: 6px; }
 .eval-text { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--text); }
 .eval-text:empty { display: none; }

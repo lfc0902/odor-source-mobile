@@ -1,7 +1,7 @@
 'use strict';
 
 /* =========================================================
- * 嗅辨溯源 · 移动端 MVP
+ * 嗅探精灵 · 移动端 MVP
  * 链路：手机定位 → Open-Meteo 取当地风/温/湿 → 气味等级
  *       → 在定位点沿上风向画扇形（距离区间由等级估计）
  * ========================================================= */
@@ -106,6 +106,11 @@ const { stableFix, plausible, gradeAccuracy } = GEOFIX;
 
 // 网页用 navigator.geolocation；Capacitor APK 内自动改用原生插件
 const NATGEO = NATIVEGEO.createAdapter(window.Capacitor, navigator);
+// APK 内已安装，隐藏「下载安卓安装包」入口
+if (NATGEO.native) {
+  const dlRow = document.getElementById('dlRow');
+  if (dlRow) dlRow.classList.add('hidden');
+}
 const IS_WECHAT = /MicroMessenger/i.test(navigator.userAgent);
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -309,7 +314,7 @@ function updateSubmitState() {
 function describeGeoError(err) {
   if (err && err.code === 1) {
     return NATGEO.native
-      ? '定位权限被拒绝：请在系统设置 → 应用 → 嗅辨溯源 → 权限中允许「位置信息」，再点「重新定位」。'
+      ? '定位权限被拒绝：请在系统设置 → 应用 → 嗅探精灵 → 权限中允许「位置信息」，再点「重新定位」。'
       : '定位权限被拒绝，可点击地图手动设置位置。';
   }
   if (err && err.code === 2) {

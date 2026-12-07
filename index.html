@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
-<title>嗅辨溯源 · 移动端</title>
+<title>嗅探精灵 · 移动端</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="嗅辨溯源">
+<meta name="apple-mobile-web-app-title" content="嗅探精灵">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -18,7 +18,7 @@
 <div id="map"></div>
 
 <header id="topbar">
-  <div class="brand">嗅辨溯源 <span class="tag">MVP</span></div>
+  <div class="brand">嗅探精灵 <span class="tag">MVP</span></div>
   <button id="btnLocate" class="chip">重新定位</button>
 </header>
 
@@ -117,6 +117,10 @@
         <button id="btnEvalExport" class="ghost small hidden">导出评估</button>
       </div>
       <div id="evalText" class="eval-text"></div>
+    </div>
+    <div id="dlRow" class="tools-row dl-row">
+      <a id="btnDlApk" class="ghost small" href="download/xiutan-jingling-1.0.apk" download>下载安卓安装包</a>
+      <span class="hint">原生 GPS 定位更准；首次安装需允许「未知来源」</span>
     </div>
   </div>
 

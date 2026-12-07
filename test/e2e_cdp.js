@@ -132,6 +132,21 @@ async function shot(cdp, filename) {
     report.hasWttr = await evalJs(cdp, 'typeof fetchWttr === "function"');
     report.hasManual = await evalJs(cdp, 'typeof applyManualWind === "function"');
 
+    // 品牌与下载入口：应用名为「嗅探精灵」，安卓安装包可从网页下载
+    report.branding = JSON.parse(await evalJs(cdp,
+      'JSON.stringify({title:document.title, brand:document.querySelector(".brand").innerText,' +
+      'href:(document.getElementById("btnDlApk")||{}).href,' +
+      'visible:!!document.getElementById("dlRow") &&' +
+      '!document.getElementById("dlRow").classList.contains("hidden")})'));
+    if (!/嗅探精灵/.test(report.branding.title) ||
+        !/嗅探精灵/.test(report.branding.brand)) {
+      throw new Error('应用名不是「嗅探精灵」: ' + JSON.stringify(report.branding));
+    }
+    if (!/download\/xiutan-jingling-1\.0\.apk$/.test(report.branding.href || '') ||
+        !report.branding.visible) {
+      throw new Error('下载安卓安装包入口缺失: ' + JSON.stringify(report.branding));
+    }
+
     // 真实定位链路：授权 geolocation 并模拟 GPS，验证 HTTPS 下自动定位可用
     let geoOk = false;
     try {

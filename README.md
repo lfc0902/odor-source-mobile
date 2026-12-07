@@ -1,4 +1,4 @@
-# 嗅辨溯源 · 移动端 MVP
+# 嗅探精灵 · 移动端 MVP
 
 用"人的嗅觉 + 手机定位 + 当地气象"粗略反推污染源方位，不依赖浓度监测数据。
 
@@ -10,6 +10,10 @@
 - 添加到主屏幕即可像 App 一样全屏使用：
   - Android Chrome / Edge：菜单 →「添加到主屏幕」/「安装应用」
   - iPhone Safari：分享 →「添加到主屏幕」
+- **下载安卓安装包（原生定位，更准）**：
+  网页底部「导出」区域点「下载安卓安装包」，或直接打开
+  https://lfc0902.github.io/odor-source-mobile/download/xiutan-jingling-1.0.apk
+  （首次安装需允许「未知来源」应用，安装后授予「精确位置」）。
 - 首次打开需要联网；之后页面壳会离线缓存（地图瓦片和天气仍需网络）。
 
 ## 本地启动（开发用）
@@ -106,11 +110,11 @@
 3. **到室外、天空开阔处**再点「重新定位」，等浮标/状态栏显示绿色「GPS 精度 ±10 米」再开始记录；iOS 只允许点击后定位，页面加载时的自动定位可能被静默拦截。
 4. **一键校准**：如果蓝点与真实位置有稳定的偏移（常见是约 500–600 米，方向基本一致，多为设备返回 GCJ 坐标被再次转换），点「校准」，再在地图上点一下你此刻的真实位置。偏移会保存在本机，之后自动修正；按「清除校准」可恢复。
 5. 临时使用可直接点地图任意位置手动标点（显示「手动标点」）。
-6. 若要达到外卖/跑步 App 的定位水平，请安装同目录 `../mobile-android/嗅辨溯源-1.0-debug.apk`：APK 内使用 Android 系统原生定位（FusedLocationProvider，GPS + Wi-Fi + 基站融合），不再受浏览器 WebView 定位限制。详见下文「Android APK」。
+6. 若要达到外卖/跑步 App 的定位水平，请安装同目录 `../mobile-android/嗅探精灵-1.0-debug.apk`（或在网页里点「下载安卓安装包」）：APK 内使用 Android 系统原生定位（FusedLocationProvider，GPS + Wi-Fi + 基站融合），不再受浏览器 WebView 定位限制。详见下文「Android APK」。
 
 ## Android APK（原生定位版）
 
-安装包：`../mobile-android/嗅辨溯源-1.0-debug.apk`（约 5.0 MB，Android 7.0+，已含「下一点建议」）。
+安装包：`../mobile-android/嗅探精灵-1.0-debug.apk`（约 5.2 MB，Android 7.0+，已含「下一点建议」）；同一文件也发布在 `download/xiutan-jingling-1.0.apk` 供手机网页下载。
 
 **相比网页版的区别**
 
@@ -177,6 +181,7 @@ node test/capbridge.probe.js # APK 原生桥模拟：插件注册 → requestPer
 ```
 mobile/
 ├── index.html
+├── download/         # 安卓安装包（GitHub Pages 直接下载）
 ├── css/app.css
 ├── js/
 │   ├── app.js        # 主逻辑（定位 / 天气 / 扇形 / 记录 / 热区 / 巡测 / 评估）
