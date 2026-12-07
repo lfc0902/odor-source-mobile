@@ -1040,27 +1040,38 @@ function renderPeakMarker() {
     const wdRound = Math.round(wd) % 360;
     tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
       '° 吹来，吹向' + dirName(toB) + '</div>';
+    tip += '<div class="peak-tip-note">蓝箭头=上风（来风侧） · 虚线=羽流去向</div>';
 
-    // 从泄漏点沿下风向画一小段风羽流箭头：箭头起点=源（上风），箭头指向下风向
-    const end = destination(f.peak.lat, f.peak.lon, toB, 120);
-    const endLL = toDisp(end[0], end[1]);
-    const line = L.polyline([peakLL, endLL], {
+    // 上风箭头：和天气栏同一约定（指向来风/上风侧），避免两个箭头方向相反造成误解
+    const upEnd = destination(f.peak.lat, f.peak.lon, wd, 80);
+    const upEndLL = toDisp(upEnd[0], upEnd[1]);
+    const upLine = L.polyline([peakLL, upEndLL], {
       color: '#38bdf8',
       weight: 2.5,
       opacity: 0.95,
       interactive: false,
     });
-    const arrow = L.marker(endLL, {
+    const upArrow = L.marker(upEndLL, {
       icon: L.divIcon({
         className: 'peak-wind-icon',
-        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
+        html: '<span class="peak-wind-arrow" style="transform:rotate(' + wd + 'deg)">' +
           windArrowSvg('peak-wind-svg') + '</span>',
         iconSize: [18, 18],
         iconAnchor: [9, 9],
       }),
       interactive: false,
     });
-    state.peakWind = L.layerGroup([line, arrow]).addTo(map);
+    // 下风向羽流：只画虚线，不加箭头，避免与“上风箭头”方向相反
+    const downEnd = destination(f.peak.lat, f.peak.lon, toB, 160);
+    const downEndLL = toDisp(downEnd[0], downEnd[1]);
+    const plume = L.polyline([peakLL, downEndLL], {
+      color: '#38bdf8',
+      weight: 1.5,
+      opacity: 0.55,
+      dashArray: '4 7',
+      interactive: false,
+    });
+    state.peakWind = L.layerGroup([plume, upLine, upArrow]).addTo(map);
   }
   // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
   state.peakMarker.bindTooltip(tip, {

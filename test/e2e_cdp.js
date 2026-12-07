@@ -310,7 +310,8 @@ async function shot(cdp, filename) {
     if (!report.fusion.peakWind.hasLayer ||
         !/上风侧/.test(report.fusion.peakWind.text) ||
         !/吹向/.test(report.fusion.peakWind.text) ||
-        !/rotate\(270deg\)/.test(report.fusion.peakWind.arrow || '')) {
+        !/蓝箭头=上风/.test(report.fusion.peakWind.text) ||
+        !/rotate\(90deg\)/.test(report.fusion.peakWind.arrow || '')) {
       throw new Error('最可能点缺少风向标注: ' + JSON.stringify(report.fusion.peakWind));
     }
     await sleep(1200);
