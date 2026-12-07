@@ -388,7 +388,7 @@ html, body {
 }
 
 /* ---------- 横切引导（垂直风向横移 + 等级剖面） ---------- */
-#btnCrosswind:disabled { opacity: .45; }
+#btnCrosswind.need-survey { opacity: .7; }
 #btnCrosswind.on {
   background: var(--cw);
   border-color: var(--cw);

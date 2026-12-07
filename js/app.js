@@ -1966,9 +1966,12 @@ function fmtCross(cw, cross) {
 
 function updateCrosswindEntry() {
   if (!els.cwBtn) return;
-  els.cwBtn.disabled = !state.survey;
+  // 不置 disabled：禁用按钮点不动也没有任何解释，用户会以为功能坏了。
+  // 未巡测时按钮仍可点，由 startCrosswind() 用 toast 说明需要先开始巡测。
+  els.cwBtn.disabled = false;
   els.cwBtn.textContent = state.crosswind ? '退出横切' : '横切引导';
   els.cwBtn.classList.toggle('on', !!state.crosswind);
+  els.cwBtn.classList.toggle('need-survey', !state.survey);
 }
 
 function beginCrosswindSession(origin, wind) {
@@ -1996,7 +1999,13 @@ function beginCrosswindSession(origin, wind) {
 function startCrosswind() {
   if (state.crosswind) { stopCrosswind(); return; }
   if (!state.survey) {
-    showToast('请先开始巡测，再开启横切引导', 'err', 5200);
+    if (!window.isSecureContext) {
+      showToast('横切引导需要 HTTPS 巡测：请用线上版或安卓安装包', 'err', 5200);
+    } else if (!NATGEO.native && !navigator.geolocation) {
+      showToast('此浏览器不支持定位，无法使用横切引导', 'err', 5200);
+    } else {
+      showToast('横切引导需在巡测中使用：先点左侧「开始巡测」', 'err', 5200);
+    }
     return;
   }
   const wind = crosswindWind();

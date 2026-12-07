@@ -897,6 +897,10 @@ async function shot(cdp, filename) {
       state.manualLocation = true;
       state.lat = o.lat; state.lon = o.lon;
       const btnDisabledBefore = document.getElementById('btnCrosswind').disabled;
+      // 未巡测时按钮不再禁用：点击应给出原因，而不是毫无反应
+      startCrosswind();
+      const blockedBefore = !state.crosswind;
+      const noSurveyToast = document.getElementById('toast').innerText;
       startSurvey();
       const surveyOn = !!state.survey;
       // 冻结测试定位：后面手工设置 record 位置，别让 GPS watch 把它们拉回起点
@@ -907,7 +911,9 @@ async function shot(cdp, filename) {
       startCrosswind();
       const cw = state.crosswind;
       const started = {
-        surveyOn, btnDisabledBefore,
+        surveyOn, btnDisabledBefore, blockedBefore, noSurveyToast,
+        btnNeedSurveyAfterStart: document.getElementById('btnCrosswind')
+          .classList.contains('need-survey'),
         cwOn: !!cw,
         axisBearing: cw && cw.axisBearing,
         cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
@@ -957,7 +963,9 @@ async function shot(cdp, filename) {
 
     const cwStarted = report.crosswind.started;
     const cwAnalyzed = report.crosswind.analyzed;
-    if (!cwStarted.surveyOn || !cwStarted.btnDisabledBefore || !cwStarted.cwOn ||
+    if (!cwStarted.surveyOn || cwStarted.btnDisabledBefore ||
+        !cwStarted.blockedBefore || !/先.*巡测/.test(cwStarted.noSurveyToast) ||
+        cwStarted.btnNeedSurveyAfterStart || !cwStarted.cwOn ||
         cwStarted.axisBearing !== 0) {
       throw new Error('横切引导未正确开启: ' + JSON.stringify(cwStarted));
     }
@@ -1014,6 +1022,8 @@ async function shot(cdp, filename) {
         lineGone: !state.cwLine,
         peakGone: !state.cwPeak,
         btnDisabled: document.getElementById('btnCrosswind').disabled,
+        btnNeedSurvey: document.getElementById('btnCrosswind')
+          .classList.contains('need-survey'),
         btnText: document.getElementById('btnCrosswind').innerText,
       });
     })()`));
@@ -1030,7 +1040,7 @@ async function shot(cdp, filename) {
       throw new Error('掉头后箭头/状态文案错误: ' + JSON.stringify(cwf));
     }
     if (!cwf.stopped || !cwf.cardHidden || !cwf.lineGone || !cwf.peakGone ||
-        !cwf.btnDisabled || cwf.btnText !== '横切引导') {
+        cwf.btnDisabled || !cwf.btnNeedSurvey || cwf.btnText !== '横切引导') {
       throw new Error('结束巡测后横切未清理: ' + JSON.stringify(cwf));
     }
 
