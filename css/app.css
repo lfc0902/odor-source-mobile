@@ -130,6 +130,37 @@ html, body {
   transition: transform .3s ease;
 }
 .wind-arrow-label { font-size: 11px; color: var(--accent); opacity: .9; }
+
+/* 最可能泄漏点（上风侧）的常驻风向标签与下风向箭头 */
+.peak-tip {
+  background: rgba(15, 23, 42, .92);
+  color: var(--text);
+  border: 1px solid rgba(56, 189, 248, .45);
+  border-radius: 9px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .45);
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.peak-tip.leaflet-tooltip-top::before {
+  border-top-color: rgba(56, 189, 248, .45);
+}
+.peak-tip-title { font-weight: 600; color: #fff; }
+.peak-tip-wind { color: var(--accent); margin-top: 1px; }
+.peak-wind-icon { background: none; border: none; }
+.peak-wind-arrow {
+  display: block;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 17px;
+  font-weight: 700;
+  transform-origin: 50% 50%;
+  text-shadow: 0 0 3px rgba(0, 0, 0, .9), 0 0 2px rgba(0, 0, 0, .9);
+}
 .btns { display: flex; gap: 6px; flex: 0 0 auto; }
 
 .manual {

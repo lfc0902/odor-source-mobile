@@ -75,6 +75,21 @@ check('单条记录的风向不确定度可单独放宽', () => {
   assert.notStrictEqual(f.confidence, 'high');
 });
 
+check('最可能点位于每条记录的上风半平面（方位差 ≤ 90°）', () => {
+  const C = { lat: 39.9000, lon: 116.4100, bearing: 45, near: 80, far: 400,
+    windSpeed: 2.5, level: 4 };
+  const cases = [[A, B], [A, B, C]];
+  for (const recs of cases) {
+    const f = F.compute(recs, { cells: 128, sigmaAng: 25, halfAngle: 25 });
+    assert(f && !f.error);
+    for (const r of recs) {
+      const p = F.rel(r.lat, r.lon, f.peak.lat, f.peak.lon);
+      assert(p.d < 1 || F.angDiff(p.brg, r.bearing) <= 90,
+        `峰值相对记录 (${r.lat},${r.lon}) 落在下风向`);
+    }
+  }
+});
+
 check('输出分位阈值，probAt 可用于命中判定', () => {
   const f = F.compute([A, B], { cells: 128, sigmaAng: 25, halfAngle: 25 });
   assert(f.thresholds && f.thresholds.p50 > 0 && f.thresholds.p80 > 0);

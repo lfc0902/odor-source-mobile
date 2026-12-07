@@ -63,6 +63,7 @@ const state = {
   fusion: null,       // 多条记录的综合估计
   heatmap: null,      // 概率热区图层
   peakMarker: null,   // 模型最可能点标记
+  peakWind: null,     // 最可能点上的风向箭头（线 + 箭头）
   showHeat: true,
   survey: null,       // 巡测会话 {id, startedAt, lastPromptAt, trail, watchId, gradient, dueNotified}
   surveyTimer: null,
@@ -913,7 +914,7 @@ function applyManualWind() {
   const dir = Number(els.mwDir.value);
   const spd = Number(els.mwSpd.value);
   if (!Number.isFinite(dir) || dir < 0 || dir > 359) {
-    setWarn('请输入有效的风向：0–359°（气象风向 = 风的来向）。');
+    setWarn('请输入有效的风向来向：0–359°（例：东风填 90，表示风从东边吹来）。');
     return;
   }
   if (!Number.isFinite(spd) || spd < 0) {
@@ -991,13 +992,32 @@ function removePeakMarker() {
     map.removeLayer(state.peakMarker);
     state.peakMarker = null;
   }
+  if (state.peakWind) {
+    map.removeLayer(state.peakWind);
+    state.peakWind = null;
+  }
+}
+
+/** 参考风（来向）：优先最近一条记录的观测风，退回当前天气 */
+function peakReferenceWind() {
+  for (let i = state.records.length - 1; i >= 0; i--) {
+    const b = Number(state.records[i].bearing);
+    if (Number.isFinite(b)) return ((b % 360) + 360) % 360;
+  }
+  const w = state.weather;
+  if (w && w.wind_direction_10m != null) {
+    const b = Number(w.wind_direction_10m);
+    if (Number.isFinite(b)) return ((b % 360) + 360) % 360;
+  }
+  return null;
 }
 
 function renderPeakMarker() {
   removePeakMarker();
   const f = state.fusion;
   if (!f || f.error) return;
-  state.peakMarker = L.circleMarker(toDisp(f.peak.lat, f.peak.lon), {
+  const peakLL = toDisp(f.peak.lat, f.peak.lon);
+  state.peakMarker = L.circleMarker(peakLL, {
     radius: 5,
     color: '#ffffff',
     weight: 2,
@@ -1005,7 +1025,43 @@ function renderPeakMarker() {
     fillOpacity: 1,
     interactive: false,
   }).addTo(map);
-  state.peakMarker.bindTooltip('模型最可能点（粗略）', { direction: 'top' });
+
+  const wd = peakReferenceWind();
+  let tip = '<div class="peak-tip-title">模型最可能泄漏点 · 上风侧</div>';
+  if (wd != null) {
+    const toB = (wd + 180) % 360;
+    const wdRound = Math.round(wd) % 360;
+    tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
+      '° 吹来，吹向' + dirName(toB) + '</div>';
+
+    // 从泄漏点沿下风向画一小段风羽流箭头：箭头起点=源（上风），箭头指向下风向
+    const end = destination(f.peak.lat, f.peak.lon, toB, 120);
+    const endLL = toDisp(end[0], end[1]);
+    const line = L.polyline([peakLL, endLL], {
+      color: '#38bdf8',
+      weight: 2.5,
+      opacity: 0.95,
+      interactive: false,
+    });
+    const arrow = L.marker(endLL, {
+      icon: L.divIcon({
+        className: 'peak-wind-icon',
+        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">↑</span>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      }),
+      interactive: false,
+    });
+    state.peakWind = L.layerGroup([line, arrow]).addTo(map);
+  }
+  // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
+  state.peakMarker.bindTooltip(tip, {
+    permanent: true,
+    direction: 'top',
+    offset: [0, -7],
+    className: 'peak-tip',
+    opacity: 1,
+  });
 }
 
 /** 把归一化概率画成一张贴在地图上的热区图（单个 imageOverlay，手机上也不卡） */
@@ -1071,7 +1127,7 @@ function renderFusion() {
   els.fusionConf.className = 'conf ' + f.confidence;
 
   const fromCur = state.lat != null ? relPos(state.lat, state.lon, f.peak.lat, f.peak.lon) : null;
-  let txt = `已综合 ${f.count} 条记录。模型最可能点见地图红点`;
+  let txt = `已综合 ${f.count} 条记录。模型最可能点（上风侧）见地图红点`;
   if (fromCur) {
     txt += `，距当前位置约 ${Math.round(fromCur.d)} 米（${dirName(fromCur.brg)}方向）`;
   }

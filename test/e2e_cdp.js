@@ -280,6 +280,10 @@ async function shot(cdp, filename) {
       state.lat = 39.9080; state.lon = 116.4074; state.manualLocation = true;
       selectLevel(4); addRecord();
       const f = state.fusion;
+      const last = state.records[state.records.length - 1];
+      const pRel = last && f ? FUSION.rel(last.lat, last.lon, f.peak.lat, f.peak.lon) : null;
+      const peakTip = document.querySelector('.peak-tip');
+      const peakArrow = document.querySelector('.peak-wind-arrow');
       return JSON.stringify({
         records: state.records.length,
         visible: !document.getElementById('fusion').classList.contains('hidden'),
@@ -288,11 +292,27 @@ async function shot(cdp, filename) {
         hasHeat: !!state.heatmap && map.hasLayer(state.heatmap),
         hasPeakMarker: !!state.peakMarker && map.hasLayer(state.peakMarker),
         peak: f && f.peak,
+        peakUpwindOfLast: !pRel || pRel.d < 1 ||
+          FUSION.angDiff(pRel.brg, last.bearing) <= 90,
+        peakWind: {
+          hasLayer: !!state.peakWind && map.hasLayer(state.peakWind),
+          text: peakTip ? peakTip.innerText : '',
+          arrow: peakArrow ? peakArrow.style.transform : '',
+        },
         area50: f && f.region50.area,
         area80: f && f.region80.area,
         notes: f && f.notes,
       });
     })()`));
+    if (!report.fusion.peakUpwindOfLast) {
+      throw new Error('最可能点不在最近记录的上风向: ' + JSON.stringify(report.fusion));
+    }
+    if (!report.fusion.peakWind.hasLayer ||
+        !/上风侧/.test(report.fusion.peakWind.text) ||
+        !/吹向/.test(report.fusion.peakWind.text) ||
+        !/rotate\(270deg\)/.test(report.fusion.peakWind.arrow || '')) {
+      throw new Error('最可能点缺少风向标注: ' + JSON.stringify(report.fusion.peakWind));
+    }
     await sleep(1200);
     await shot(cdp, '_e2e_fusion.png');
     await evalJs(cdp, 'focusFusion(); true');

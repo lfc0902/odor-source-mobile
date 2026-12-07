@@ -160,12 +160,43 @@
     const region50 = region(q50);
     const region80 = region(q80);
 
-    const peakRow = Math.floor(peakIdx / nLon);
-    const peakCol = peakIdx % nLon;
+    // 模型最可能点必须落在每条记录的上风半平面内（方位差 ≤ 90°）。
+    // 正常情况下全局最大值本来就在上风侧；只有距离带把全局最大值推到
+    // 下风侧时，才在上风可行格里重新取最大，保证红点不会落在下风口。
+    function inUpwindHalfPlanes(lat, lon) {
+      for (const r of records) {
+        const p = rel(r.lat, r.lon, lat, lon);
+        if (p.d >= 1 && angDiff(p.brg, r.bearing) > 90) return false;
+      }
+      return true;
+    }
+    let peakLat = minLat + (Math.floor(peakIdx / nLon) + 0.5) * dLat;
+    let peakLon = minLon + (peakIdx % nLon + 0.5) * dLon;
+    if (!inUpwindHalfPlanes(peakLat, peakLon)) {
+      let bestIdx = -1;
+      let bestP = 0;
+      for (let i = 0; i < nLat; i++) {
+        const lat = minLat + (i + 0.5) * dLat;
+        for (let j = 0; j < nLon; j++) {
+          const p = weights[i * nLon + j];
+          if (p <= bestP) continue;
+          const lon = minLon + (j + 0.5) * dLon;
+          if (!inUpwindHalfPlanes(lat, lon)) continue;
+          bestIdx = i * nLon + j;
+          bestP = p;
+        }
+      }
+      // 记录互相矛盾、上风半平面没有交集时保留原峰值，由可信度/提示说明
+      if (bestIdx >= 0) {
+        peakIdx = bestIdx;
+        peakLat = minLat + (Math.floor(bestIdx / nLon) + 0.5) * dLat;
+        peakLon = minLon + (bestIdx % nLon + 0.5) * dLon;
+      }
+    }
     const peak = {
-      lat: minLat + (peakRow + 0.5) * dLat,
-      lon: minLon + (peakCol + 0.5) * dLon,
-      p: peakP / total,
+      lat: peakLat,
+      lon: peakLon,
+      p: weights[peakIdx],
     };
 
     // 可信度：80% 区域相对最小扇形大小；记录少则最多给“中等”
