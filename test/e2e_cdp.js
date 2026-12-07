@@ -795,28 +795,46 @@ async function shot(cdp, filename) {
     await cdp.send('Emulation.setGeolocationOverride', {
       latitude: 31.2304, longitude: 121.4737, accuracy: 12, // 上海
     });
-    // 先把地图缩放到别处再定位：曾因缩放动画进行中 setView 被 Leaflet 吞掉而不跟随
+    // 先把地图缩放到别处再定位：曾因缩放动画进行中 setView 被 Leaflet 吞掉而不跟随。
+    // 这里还要验证蓝点真的落在「底部面板上方」的可见地图区域（不能只查地图中心）。
     await evalJs(cdp, 'map.setView([39.9042, 116.4074], 13); locate(); true');
     let recOk = false;
-    let recCenter = null;
+    let recDot = null;
     for (let i = 0; i < 30; i++) {
       await sleep(400);
-      recCenter = JSON.parse(await evalJs(cdp, 'JSON.stringify(map.getCenter())'));
-      if (Math.abs(recCenter.lat - 31.2285) < 0.01 &&
-          Math.abs(recCenter.lng - 121.4782) < 0.01) {
+      recDot = JSON.parse(await evalJs(cdp, `(() => {
+        if (state.lat == null) return JSON.stringify(null);
+        const d = toDisp(state.lat, state.lon);
+        const p = map.latLngToContainerPoint(L.latLng(d[0], d[1]));
+        return JSON.stringify({
+          lat: state.lat, lon: state.lon, x: p.x, y: p.y,
+          w: map.getSize().x, h: map.getSize().y,
+          zoom: map.getZoom(),
+          sheet: document.getElementById('sheet').offsetHeight,
+          top: document.getElementById('topbar').offsetHeight,
+          center: map.getCenter(),
+        });
+      })()`));
+      if (!recDot) continue;
+      const inLat = Math.abs(recDot.lat - 31.2304) < 0.001 &&
+        Math.abs(recDot.lon - 121.4737) < 0.001;
+      const dotVisible = recDot.x >= 0 && recDot.x <= recDot.w &&
+        recDot.y >= recDot.top && recDot.y <= recDot.h - recDot.sheet - 10;
+      if (inLat && dotVisible && recDot.zoom >= 14) {
         recOk = true;
         break;
       }
     }
-    const recZoom = await evalJs(cdp, 'map.getZoom()');
+    const recZoom = recDot ? recDot.zoom : null;
     await evalJs(cdp, 'stopGeoWatch(); true');
     await cdp.send('Emulation.setGeolocationOverride', {
       latitude: 39.9042, longitude: 116.4074, accuracy: 15,
     });
     await evalJs(cdp, 'setLocation(39.9042, 116.4074, 15); true');
-    report.recenter = { ok: recOk, center: recCenter, zoom: recZoom };
+    report.recenter = { ok: recOk, dot: recDot };
     if (!recOk || recZoom < 14) {
-      throw new Error('重新定位后地图未移动到新位置: ' + JSON.stringify(report.recenter));
+      throw new Error('重新定位后地图未把蓝点移到面板上方的可见区域: ' +
+        JSON.stringify(report.recenter));
     }
 
     // 坐标基准自检：天安门 WGS-84 转换后应落在高德图上的天安门

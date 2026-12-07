@@ -216,6 +216,57 @@ map.getPane('heatPane').style.zIndex = 350;
 let currentMarker = null;
 let accuracyCircle = null;
 
+let recenterToken = 0; // 重新定位会话号：旧的纠正定时器不能覆盖用户后续操作
+
+/** 把当前位置移到「底部面板上方可见区域」的中心，而不是整个屏幕中心 */
+function recenterTo(lat, lon) {
+  const token = ++recenterToken;
+  let tries = 0;
+  const attempt = () => {
+    if (token !== recenterToken || tries >= 4) return;
+    tries++;
+    const dest = toDisp(lat, lon);
+    const zoom = Math.max(map.getZoom(), 14);
+    const size = map.getSize();
+    const sheet = document.getElementById('sheet');
+    const topbar = document.getElementById('topbar');
+    const sheetH = sheet ? sheet.offsetHeight : 0;
+    const topH = topbar ? topbar.offsetHeight : 0;
+    // 可见地图区域 = 顶栏以下、面板以上；把定位点放在这段区域的中心
+    const targetY = topH + Math.max(40, (size.y - sheetH - topH) / 2);
+    const dy = Math.max(0, Math.min(size.y * 0.4, size.y / 2 - targetY));
+    const p = map.project(dest, zoom);
+    p.y += dy;
+    const center = map.unproject(p, zoom);
+    try {
+      map.stop();
+      if (map._animatingZoom && typeof map._onZoomTransitionEnd === 'function') {
+        map._onZoomTransitionEnd();
+      }
+    } catch (_) { /* 忽略 */ }
+    map.setView(center, zoom, { animate: false });
+    // 校验定位点确实落在面板上方的可见区域（面板高度可能刚随内容变化）
+    const q = map.latLngToContainerPoint(dest);
+    const safeBottom = size.y - (sheet ? sheet.offsetHeight : 0) - 10;
+    const visible = q.x >= 0 && q.x <= size.x &&
+      q.y >= topH && q.y <= safeBottom && map.getZoom() >= zoom;
+    if (!visible) requestAnimationFrame(attempt);
+  };
+  // 地图尺寸/面板高度在真机上可能晚一两帧才稳定，追加两次纠正
+  requestAnimationFrame(attempt);
+  setTimeout(attempt, 300);
+  setTimeout(attempt, 900);
+  // 用户自己拖动地图后，停止后续纠正，避免「抢镜头」
+  const onUserMove = (e) => {
+    if (e && e.originalEvent) {
+      recenterToken++;
+      map.off('movestart', onUserMove);
+    }
+  };
+  map.on('movestart', onUserMove);
+  setTimeout(() => map.off('movestart', onUserMove), 1500);
+}
+
 function setCurrentMarker(lat, lon, acc) {
   const disp = toDisp(lat, lon);
   if (!currentMarker) {
@@ -358,6 +409,7 @@ let geoBest = null;
 let geoFirstFix = false;
 let geoDone = false;
 let geoRecenterPending = false; // 本次定位拿到首个点后把地图移过去
+let recenterToastPending = false; // 用户点「重新定位」后，居中成功时给个确认
 let geoSession = 0; // 定位会话号：旧 watch/定时器回调不能覆盖新定位
 let fixBuf = []; // 最近定位点（已校准），用于稳健平均
 
@@ -485,8 +537,9 @@ function applyCalibration(tLat, tLon) {
   setWarn(`已校准：本机定位偏差约 ${Math.round(dist)} 米，之后会自动修正。`);
 }
 
-function locate() {
+function locate(fromClick) {
   clearWarn();
+  recenterToastPending = !!fromClick;
   if (!NATGEO.native && !navigator.geolocation) {
     setWarn('此浏览器不支持定位，请点击地图手动设置位置。', true);
     return;
@@ -513,6 +566,7 @@ function locate() {
   const finish = (why, err) => {
     if (session !== geoSession || geoDone) return;
     geoDone = true;
+    recenterToastPending = false;
     stopGeoWatch();
     const s = stableFix(fixBuf, Date.now(), {
       windowMs: CONFIG.locateSampleMs + 1000,
@@ -567,18 +621,12 @@ function locate() {
     applyFix(latitude, longitude, acc);
     if (geoRecenterPending) {
       geoRecenterPending = false;
-      const dest = toDisp(latitude, longitude);
-      // 延后一帧：Leaflet 的缩放动画由 requestAnimationFrame 排队启动。
-      // 若本帧有排队的缩放动画，先让它启动再强制收尾；否则它会在下一帧
-      // 把地图动画回旧目标（Leaflet 1.9 的 setView 在动画中不看
-      // animate:false，直接返回 true 把这次跳转吞掉）。
-      requestAnimationFrame(() => {
-        if (map._animatingZoom && typeof map._onZoomTransitionEnd === 'function') {
-          try { map._onZoomTransitionEnd(); } catch (_) {}
-        }
-        // 只移动地图，不改变用户选择的缩放级别（太远时至少放到街区级）
-        map.setView(dest, Math.max(map.getZoom(), 14), { animate: false });
-      });
+      // 用校准后的坐标（与蓝点一致）重新居中，并避开底部面板遮挡
+      recenterTo(state.lat, state.lon);
+      if (recenterToastPending) {
+        recenterToastPending = false;
+        showToast('已移到当前位置', 'ok', 2200);
+      }
     }
     if (!geoFirstFix) {
       geoFirstFix = true;
@@ -598,6 +646,7 @@ function locate() {
     state.lastGeoError = err ? { code: err.code, message: err.message } : null;
     if (geoBest) { finish('error', err); return; }
     geoDone = true;
+    recenterToastPending = false;
     stopGeoWatch();
     els.loc.textContent = '未获取到定位';
     setWarn(describeGeoError(err), true);
@@ -2764,7 +2813,7 @@ function toggleEvalPanel() {
 
 /* ---------------- 事件绑定 ---------------- */
 
-els.locate.addEventListener('click', locate);
+els.locate.addEventListener('click', () => locate(true));
 els.refresh.addEventListener('click', () => refreshWeather(true));
 els.submit.addEventListener('click', addRecord);
 els.clear.addEventListener('click', clearAll);
