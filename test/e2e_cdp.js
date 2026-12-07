@@ -312,6 +312,56 @@ async function shot(cdp, filename) {
       return JSON.stringify(res);
     })()`));
 
+    // 下一点建议：0 条 / 1 条 / 缺风三种状态
+    const recStates = JSON.parse(await evalJs(cdp, `(() => {
+      clearAll();
+      startSurvey();
+      state.weather = ${surveyWeather};
+      state.lat = 39.9042; state.lon = 116.4074; state.manualLocation = true;
+      const out = {};
+      refreshRecommendation(true);
+      out.zero = {
+        reason: state.recommendation.result.reason,
+        visible: !document.getElementById('recommend').classList.contains('hidden'),
+        text: document.getElementById('recommendText').innerText,
+        gain: document.getElementById('recommendGain').innerText,
+        hasLine: !!state.recommendLine,
+      };
+      selectLevel(3); addRecord();
+      refreshRecommendation(true);
+      out.one = {
+        ok: state.recommendation.result.ok,
+        single: state.recommendation.single,
+        visible: !document.getElementById('recommend').classList.contains('hidden'),
+        gain: document.getElementById('recommendGain').innerText,
+        text: document.getElementById('recommendText').innerText,
+        hint: document.getElementById('recommendHint').innerText,
+        hasLine: !!state.recommendLine && map.hasLayer(state.recommendLine),
+        hasMarker: !!state.recommendMarker && map.hasLayer(state.recommendMarker),
+      };
+      state.weather = null;
+      refreshRecommendation(true);
+      out.noWind = {
+        reason: state.recommendation.result.reason,
+        text: document.getElementById('recommendText').innerText,
+        hasLine: !!state.recommendLine,
+      };
+      stopSurvey();
+      clearAll();
+      return JSON.stringify(out);
+    })()`));
+    report.recommendStates = recStates;
+    if (recStates.zero.reason !== 'no-records' || !recStates.zero.visible) {
+      throw new Error('0 记录时建议状态错误: ' + JSON.stringify(recStates.zero));
+    }
+    if (!recStates.one.ok || !recStates.one.single ||
+        !recStates.one.hasLine || !recStates.one.hasMarker) {
+      throw new Error('单记录建议未出现: ' + JSON.stringify(recStates.one));
+    }
+    if (recStates.noWind.reason !== 'no-bearing' || recStates.noWind.hasLine) {
+      throw new Error('缺风时建议未隐藏: ' + JSON.stringify(recStates.noWind));
+    }
+
     const surveyActive = JSON.parse(await evalJs(cdp, `(() => {
       clearAll();
       startSurvey();
@@ -341,6 +391,20 @@ async function shot(cdp, filename) {
         btnOn: document.getElementById('btnSurvey').classList.contains('on'),
         toastText: document.getElementById('toast').innerText,
         toastShown: document.getElementById('toast').classList.contains('show'),
+        recommendVisible: !document.getElementById('recommend')
+          .classList.contains('hidden'),
+        recommendOk: !!(state.recommendation &&
+          state.recommendation.result && state.recommendation.result.ok),
+        recommendGain: document.getElementById('recommendGain').innerText,
+        recommendText: document.getElementById('recommendText').innerText,
+        recommendHint: document.getElementById('recommendHint').innerText,
+        recommendHasLine: !!state.recommendLine && map.hasLayer(state.recommendLine),
+        recommendHasMarker: !!state.recommendMarker &&
+          map.hasLayer(state.recommendMarker),
+        recommendSampleCells: state.recommendation &&
+          state.recommendation.result && state.recommendation.result.sampleCells,
+        recommendMs: state.recommendation &&
+          state.recommendation.result && state.recommendation.result.ms,
       });
     })()`));
     await sleep(800);
@@ -357,9 +421,25 @@ async function shot(cdp, filename) {
           .classList.contains('hidden'),
         cardOff: !document.getElementById('survey').classList.contains('on'),
         stopToast: document.getElementById('toast').innerText,
+        recommendHidden: document.getElementById('recommend')
+          .classList.contains('hidden'),
+        recommendLineGone: !state.recommendLine,
+        recommendMarkerGone: !state.recommendMarker,
+        recommendCleared: !state.recommendation,
       });
     })()`));
     report.survey = Object.assign(surveyActive, surveyStopped);
+    if (!report.survey.recommendOk || !report.survey.recommendVisible ||
+        !report.survey.recommendHasLine || !report.survey.recommendHasMarker) {
+      throw new Error('巡测中下一点建议未生效');
+    }
+    if (!/^\+\d+%$/.test(report.survey.recommendGain)) {
+      throw new Error('建议增益格式错误: ' + report.survey.recommendGain);
+    }
+    if (!report.survey.recommendHidden || !report.survey.recommendCleared ||
+        !report.survey.recommendLineGone || !report.survey.recommendMarkerGone) {
+      throw new Error('结束巡测后建议未清理');
+    }
 
     // 风场历史：用固定响应验证解析与一致性计算
     report.windHistory = JSON.parse(await evalJs(cdp, `(async () => {

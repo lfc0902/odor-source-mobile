@@ -8,6 +8,7 @@
   --accent: #38bdf8;
   --danger: #ef4444;
   --ok: #22c55e;
+  --rec: #2dd4bf;
   --radius: 14px;
 }
 
@@ -311,6 +312,48 @@ html, body {
   color: var(--text);
 }
 .survey-grad b { color: #f59e0b; }
+
+/* ---------- 下一点采样建议 ---------- */
+.recommend {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.recommend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.recommend-title { font-size: 12px; color: var(--muted); }
+.recommend-gain {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rec);
+  background: rgba(45, 212, 191, .12);
+  border: 1px solid rgba(45, 212, 191, .35);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.recommend-gain.dim {
+  color: var(--muted);
+  border-color: var(--line);
+  background: transparent;
+}
+.recommend-text {
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text);
+}
+.recommend-text b { color: var(--rec); }
+.recommend-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
 .survey-arrow, .truth-icon { background: none; border: none; }
 .arrow-glyph {
   width: 30px;

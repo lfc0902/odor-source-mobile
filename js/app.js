@@ -18,6 +18,16 @@ const CONFIG = {
   surveyMaxAcc: 60,          // 巡测记录允许的最大定位误差（米）
   surveyStableMs: 10000,     // 巡测提交时用最近多少秒的定位点求稳健位置
   gradientMinDist: 80,       // 气味梯度只比较间距 ≥ 此值的点对（米）
+  // 下一点采样建议：候选环、距离成本与刷新阈值（均可调）
+  recommend: {
+    bearings: 16,
+    distances: [100, 200, 400, 800],
+    travelPenaltyNatsPerM: 0.0005,
+    exclusionRadiusM: 50,
+    refreshWalkM: 25,
+    refreshWindDeg: 10,
+    targetSampleCells: 6000,
+  },
   // 气味等级 → 距污染源的大致距离区间（米）。经验值，均可调。
   levels: {
     1: { label: '勉强闻到', short: '勉强', near: 1500, far: 6000, color: '#38bdf8' },
@@ -57,6 +67,10 @@ const state = {
   evalLine: null,
   evals: [],          // 已保存的评估结果
   lastExport: null,   // 最近一次导出 {filename, text, mime, label}
+  recommendation: null, // 下一点建议缓存（仅巡测中）
+  recommendPrior: null, // 1 条记录时的单条先验缓存 {key, fusion}
+  recommendLine: null,  // 建议点虚线
+  recommendMarker: null,// 建议点标记
 };
 
 const CALIB_KEY = 'odor_calib_v1';
@@ -123,6 +137,10 @@ const els = {
   surveyBtn: $('btnSurvey'),
   surveyText: $('surveyText'),
   surveyGrad: $('surveyGrad'),
+  recommend: $('recommend'),
+  recommendGain: $('recommendGain'),
+  recommendText: $('recommendText'),
+  recommendHint: $('recommendHint'),
   surveyBanner: $('surveyBanner'),
   surveyBannerText: $('surveyBannerText'),
   exportCsv: $('btnExportCsv'),
@@ -733,6 +751,7 @@ async function refreshWeather(force = false) {
     els.windHint.classList.add('hidden');
     els.manual.classList.remove('hidden');
     setWarn(`天气接口失败（${e.message}）。可点「手动」输入风向风速。`, true);
+    refreshRecommendation(true);
   }
 }
 
@@ -779,6 +798,7 @@ function renderWeather(cur) {
   } else {
     clearWarn();
   }
+  refreshRecommendation(true);
 }
 
 function applyManualWind() {
@@ -963,6 +983,7 @@ function updateFusion() {
     removePeakMarker();
     renderFusion();
     updateEvalUI();
+    refreshRecommendation(true);
     return;
   }
   const f = FUSION.compute(fusionInputs(), {
@@ -976,6 +997,7 @@ function updateFusion() {
   renderPeakMarker();
   renderFusion();
   updateEvalUI();
+  refreshRecommendation(true);
 }
 
 function toggleHeat() {
@@ -1332,6 +1354,7 @@ function clearAll() {
   els.surveyText.classList.remove('due');
   removeGradient();
   removeTrail();
+  clearRecommendation();
   clearEvalTruth();
   renderRecords();
   updateFusion();
@@ -1462,6 +1485,251 @@ function updateSurveyUI() {
       try { navigator.vibrate(80); } catch (_) { /* 忽略 */ }
     }
   }
+  refreshRecommendation(false);
+}
+
+/* ---------------- 下一点采样建议（js/recommend.js） ---------------- */
+
+function recommendationWind() {
+  const w = state.weather;
+  const dir = w ? Number(w.wind_direction_10m) : NaN;
+  if (Number.isFinite(dir)) {
+    return {
+      bearing: ((dir % 360) + 360) % 360,
+      sigmaAng: windStabilityOf(w).sigmaAng,
+    };
+  }
+  return { bearing: null, sigmaAng: CONFIG.halfAngleDeg };
+}
+
+/** 当前后验：≥2 条直接用融合结果；1 条用重复记录构造单条先验 */
+function recommendationPrior() {
+  const f = state.fusion;
+  if (f && !f.error && f.weights) return { fusion: f, single: false };
+  if (state.records.length === 1) {
+    const r = state.records[0];
+    const key = [r.id, r.level, r.bearing,
+      r.sigmaAng == null ? '' : r.sigmaAng].join(':');
+    if (!state.recommendPrior || state.recommendPrior.key !== key) {
+      let prior = null;
+      try {
+        const inp = fusionInputs()[0];
+        // 同一记录乘两次再归一化 = 单条记录的归一化似然
+        prior = FUSION.compute([inp, inp], {
+          cells: 96,
+          sigmaAng: CONFIG.halfAngleDeg,
+          halfAngle: CONFIG.halfAngleDeg,
+        });
+      } catch (_) { prior = null; }
+      state.recommendPrior = { key, fusion: prior };
+    }
+    const p = state.recommendPrior.fusion;
+    return p && !p.error ? { fusion: p, single: true } : null;
+  }
+  return null;
+}
+
+function recommendationRecordsSig() {
+  return state.records.length + '|' +
+    state.records.map((r) => r.id).join(',');
+}
+
+function recResult(reason) {
+  return {
+    ok: false, reason, mode: 'none', h0: null,
+    stride: 1, sampleCells: 0, candidates: [], best: null, ms: 0,
+  };
+}
+
+/** 计算/刷新下一点建议；缓存命中时只重渲染方向与距离 */
+function refreshRecommendation(force) {
+  if (!state.survey) {
+    state.recommendation = null;
+    removeRecommendationLayers();
+    if (els.recommend) els.recommend.classList.add('hidden');
+    return;
+  }
+  const pos = state.lat != null && state.lon != null
+    ? { lat: state.lat, lon: state.lon } : null;
+  const wind = recommendationWind();
+  const prior = recommendationPrior();
+  const recordsSig = recommendationRecordsSig();
+
+  let result = null;
+  let single = false;
+  if (!state.records.length) result = recResult('no-records');
+  else if (!pos) result = recResult('no-position');
+  else if (!prior) result = recResult('no-prior');
+  else if (wind.bearing == null) result = recResult('no-bearing');
+
+  if (!result) {
+    single = !!prior.single;
+    const cache = state.recommendation;
+    const moved = cache && cache.pos && cache.result && cache.result.ok
+      ? FUSION.rel(cache.pos.lat, cache.pos.lon, pos.lat, pos.lon).d
+      : Infinity;
+    const windChanged = !cache || cache.bearing == null ||
+      FUSION.angDiff(cache.bearing, wind.bearing) >
+        CONFIG.recommend.refreshWindDeg;
+    const need = !!force || !cache ||
+      cache.recordsSig !== recordsSig ||
+      cache.fusion !== prior.fusion ||
+      cache.sigma !== wind.sigmaAng ||
+      windChanged ||
+      moved >= CONFIG.recommend.refreshWalkM;
+
+    if (need) {
+      result = RECOMMEND.compute({
+        fusion: prior.fusion,
+        position: pos,
+        bearing: wind.bearing,
+        sigmaAng: wind.sigmaAng,
+        bands: CONFIG.levels,
+        records: state.records.map((r) => ({ lat: r.lat, lon: r.lon })),
+        opts: CONFIG.recommend,
+      });
+    } else {
+      result = cache.result;
+      single = cache.single;
+    }
+  }
+
+  state.recommendation = {
+    result,
+    pos,
+    bearing: wind.bearing,
+    sigma: wind.sigmaAng,
+    fusion: prior ? prior.fusion : null,
+    recordsSig,
+    single,
+    at: Date.now(),
+  };
+  renderRecommendation();
+}
+
+const RECOMMEND_REASON_TEXT = {
+  'no-records': '提交第 1 条记录后，这里会推荐下一点。',
+  'no-position': '正在定位…',
+  'no-bearing': '缺少风向，暂无法推荐采样点。',
+  'no-prior': '记录之间缺少共同可行区域，暂无法推荐。',
+  'no-candidate': '附近已有记录，建议换个方向再走一段。',
+};
+
+function renderRecommendation() {
+  if (!state.survey || !els.recommend) {
+    if (els.recommend) els.recommend.classList.add('hidden');
+    removeRecommendationLayers();
+    return;
+  }
+  els.recommend.classList.remove('hidden');
+
+  const rec = state.recommendation;
+  const result = rec && rec.result;
+  if (!result) {
+    els.recommendText.textContent = '正在计算…';
+    els.recommendHint.textContent = '';
+    els.recommendGain.textContent = '—';
+    els.recommendGain.classList.add('dim');
+    removeRecommendationLayers();
+    return;
+  }
+
+  if (!result.ok) {
+    const hint = {
+      'no-records': '先记录当前位置的气味强度。',
+      'no-position': '定位后可推荐下一点。',
+      'no-bearing': '请刷新天气或手动输入风向；恢复后会自动出现建议。',
+      'no-prior': '请检查各条记录的风向是否正确。',
+      'no-candidate': `已在已有记录 ${CONFIG.recommend.exclusionRadiusM} 米内避开候选点。`,
+    }[result.reason] || '';
+    els.recommendText.textContent =
+      RECOMMEND_REASON_TEXT[result.reason] || '暂无法推荐采样点。';
+    els.recommendHint.textContent = hint;
+    els.recommendGain.textContent = '—';
+    els.recommendGain.classList.add('dim');
+    removeRecommendationLayers();
+    return;
+  }
+
+  const best = result.best;
+  if (!best || state.lat == null || state.lon == null) {
+    els.recommendText.textContent = '正在定位…';
+    els.recommendHint.textContent = '定位后可推荐下一点。';
+    els.recommendGain.textContent = '—';
+    els.recommendGain.classList.add('dim');
+    removeRecommendationLayers();
+    return;
+  }
+
+  const disp = relPos(state.lat, state.lon, best.lat, best.lon);
+  const meters = Math.max(1, Math.round(disp.d));
+  els.recommendText.innerHTML =
+    `向 <b>${dirName(disp.brg)}</b> 走约 <b>${meters} 米</b>`;
+
+  const showGain = result.h0 != null && result.h0 >= 1e-6;
+  if (showGain) {
+    const gain = Math.round(Math.max(0, Math.min(100, best.gainPct)));
+    els.recommendGain.textContent = `+${gain}%`;
+    els.recommendGain.classList.remove('dim');
+    let hint = `预计信息增益 +${gain}% · 终点是建议采样点，不是污染源`;
+    if (rec.single) hint = `仅 1 条记录，粗估 · ${hint}`;
+    els.recommendHint.textContent = hint;
+  } else {
+    els.recommendGain.textContent = '—';
+    els.recommendGain.classList.add('dim');
+    els.recommendHint.textContent =
+      (rec.single ? '仅 1 条记录，粗估 · ' : '') +
+      '终点是建议采样点，不是污染源';
+  }
+  drawRecommendation(best);
+}
+
+function removeRecommendationLayers() {
+  if (state.recommendLine) {
+    map.removeLayer(state.recommendLine);
+    state.recommendLine = null;
+  }
+  if (state.recommendMarker) {
+    map.removeLayer(state.recommendMarker);
+    state.recommendMarker = null;
+  }
+}
+
+function drawRecommendation(best) {
+  if (!state.survey || state.lat == null || state.lon == null) {
+    removeRecommendationLayers();
+    return;
+  }
+  const start = toDisp(state.lat, state.lon);
+  const end = toDisp(best.lat, best.lon);
+
+  if (!state.recommendLine) {
+    state.recommendLine = L.polyline([start, end], {
+      color: '#2dd4bf', weight: 2.5, dashArray: '6 7',
+      opacity: 0.9, interactive: false,
+    }).addTo(map);
+  } else {
+    state.recommendLine.setLatLngs([start, end]);
+  }
+
+  if (!state.recommendMarker) {
+    state.recommendMarker = L.circleMarker(end, {
+      radius: 7, color: '#ffffff', weight: 2,
+      fillColor: '#2dd4bf', fillOpacity: 1, interactive: false,
+    }).addTo(map);
+    state.recommendMarker.bindTooltip(
+      '建议采样点（非污染源）', { direction: 'top' }
+    );
+  } else {
+    state.recommendMarker.setLatLng(end);
+  }
+}
+
+function clearRecommendation() {
+  state.recommendation = null;
+  state.recommendPrior = null;
+  removeRecommendationLayers();
+  if (els.recommend) els.recommend.classList.add('hidden');
 }
 
 function onSurveyPos(pos) {
@@ -1470,6 +1738,7 @@ function onSurveyPos(pos) {
   const { latitude, longitude, accuracy } = pos.coords;
   const acc = accuracy == null ? null : accuracy;
   applyFix(latitude, longitude, acc);
+  refreshRecommendation(false); // 走动后更新建议方向与距离（内部按 25 m 节流）
   s.lastAcc = acc;
   s.lastFixAt = Date.now();
   if (acc != null && acc > CONFIG.surveyMaxAcc) {
@@ -1543,6 +1812,7 @@ function startSurvey() {
   els.survey.classList.add('on');
   refreshWeather(false);
   updateSurveyUI();
+  refreshRecommendation(true);
   showToast('巡测已开始：走动中每隔约 45 秒评一次气味', 'ok');
   setWarn('巡测开始：走动中每隔约 45 秒评一次气味，感到明显变化也可随时提交。');
   if (navigator.vibrate) {
@@ -1571,6 +1841,7 @@ function stopSurvey() {
     lon: ref ? ref.lon : state.lon,
   };
   state.survey = null;
+  clearRecommendation();
   els.surveyBtn.textContent = '开始巡测';
   els.surveyBtn.classList.remove('on');
   els.survey.classList.remove('on');
