@@ -110,7 +110,7 @@
 
 ## Android APK（原生定位版）
 
-安装包：`../mobile-android/嗅辨溯源-1.0-debug.apk`（约 5.4 MB，Android 7.0+）。
+安装包：`../mobile-android/嗅辨溯源-1.0-debug.apk`（约 5.0 MB，Android 7.0+，已含「下一点建议」）。
 
 **相比网页版的区别**
 
@@ -132,6 +132,12 @@ subst X: C:\Users\19186\Desktop\大创
 cd X:\mobile-android\android
 set JAVA_HOME=X:\toolchain\jdk-21.0.2
 set ANDROID_HOME=X:\android-sdk
+# 本机安全软件会拦截 java.exe 写 %USERPROFILE%\.gradle 和 %TEMP%（报「拒绝访问」、
+# native-platform.dll 加载失败），故把 Gradle 主目录/临时目录放进工作区：
+set GRADLE_USER_HOME=X:\gradle-home
+set ANDROID_USER_HOME=X:\android-user-home
+set TMP=X:\gradle-tmp
+set TEMP=X:\gradle-tmp
 gradlew.bat assembleDebug
 # 产物：android\app\build\outputs\apk\debug\app-debug.apk
 ```
