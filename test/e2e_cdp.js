@@ -892,28 +892,33 @@ async function shot(cdp, filename) {
     report.crosswind = JSON.parse(await evalJs(cdp, `(() => {
       clearAll();
       const o = { lat: 39.9042, lon: 116.4074 };
-      state.weather = ${cwWeather};
-      state.weatherAt = Date.now();
+      // 故意先不给风：验证未巡测时点「横切引导」会自动开始巡测并等待风向
+      state.weather = null;
+      state.weatherAt = Date.now(); // 阻止测试期间真实天气请求覆盖手动风
       state.manualLocation = true;
       state.lat = o.lat; state.lon = o.lon;
       const btnDisabledBefore = document.getElementById('btnCrosswind').disabled;
-      // 未巡测时按钮不再禁用：点击应给出原因，而不是毫无反应
       startCrosswind();
-      const blockedBefore = !state.crosswind;
-      const noSurveyToast = document.getElementById('toast').innerText;
-      startSurvey();
-      const surveyOn = !!state.survey;
+      const surveyAutoStarted = !!state.survey;
+      const pendingNoWind = state.cwPending && !state.crosswind;
+      const pendingUi = {
+        btnText: document.getElementById('btnCrosswind').innerText,
+        manualVisible: !document.getElementById('manual').classList.contains('hidden'),
+        warn: document.getElementById('warnText').innerText,
+        surveyText: document.getElementById('surveyText').innerText,
+      };
       // 冻结测试定位：后面手工设置 record 位置，别让 GPS watch 把它们拉回起点
       if (state.survey && state.survey.watchId) {
         try { state.survey.watchId.cancel(); } catch (_) { /* 忽略 */ }
         state.survey.watchId = null;
       }
-      startCrosswind();
+      // 手输风（西风 270°）后应自动开启横切
+      document.getElementById('mwDir').value = '270';
+      document.getElementById('mwSpd').value = '2.5';
+      applyManualWind();
       const cw = state.crosswind;
       const started = {
-        surveyOn, btnDisabledBefore, blockedBefore, noSurveyToast,
-        btnNeedSurveyAfterStart: document.getElementById('btnCrosswind')
-          .classList.contains('need-survey'),
+        surveyAutoStarted, btnDisabledBefore, pendingNoWind, pendingUi,
         cwOn: !!cw,
         axisBearing: cw && cw.axisBearing,
         cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
@@ -963,11 +968,14 @@ async function shot(cdp, filename) {
 
     const cwStarted = report.crosswind.started;
     const cwAnalyzed = report.crosswind.analyzed;
-    if (!cwStarted.surveyOn || cwStarted.btnDisabledBefore ||
-        !cwStarted.blockedBefore || !/先.*巡测/.test(cwStarted.noSurveyToast) ||
-        cwStarted.btnNeedSurveyAfterStart || !cwStarted.cwOn ||
+    if (!cwStarted.surveyAutoStarted || cwStarted.btnDisabledBefore ||
+        !cwStarted.pendingNoWind || cwStarted.pendingUi.btnText !== '取消横切' ||
+        !cwStarted.pendingUi.manualVisible ||
+        !/风向/.test(cwStarted.pendingUi.warn) ||
+        !/横切准备中/.test(cwStarted.pendingUi.surveyText) ||
+        cwStarted.btnText !== '退出横切' || !cwStarted.cwOn ||
         cwStarted.axisBearing !== 0) {
-      throw new Error('横切引导未正确开启: ' + JSON.stringify(cwStarted));
+      throw new Error('横切引导自动开启/待风流程错误: ' + JSON.stringify(cwStarted));
     }
     if (!cwStarted.cardVisible || !cwStarted.hasLine || !cwStarted.hasOrigin ||
         !cwStarted.hasArrow) {
@@ -1042,6 +1050,35 @@ async function shot(cdp, filename) {
     if (!cwf.stopped || !cwf.cardHidden || !cwf.lineGone || !cwf.peakGone ||
         cwf.btnDisabled || !cwf.btnNeedSurvey || cwf.btnText !== '横切引导') {
       throw new Error('结束巡测后横切未清理: ' + JSON.stringify(cwf));
+    }
+
+    // 风向已就绪时：未巡测点「横切引导」应立即自动开始巡测并开启横切（无等待态）
+    report.crosswindFast = JSON.parse(await evalJs(cdp, `(() => {
+      clearAll();
+      const o = { lat: 39.9042, lon: 116.4074 };
+      state.weather = ${cwWeather};
+      state.weatherAt = Date.now();
+      state.manualLocation = true;
+      state.lat = o.lat; state.lon = o.lon;
+      startCrosswind();
+      const r = {
+        surveyAutoStarted: !!state.survey,
+        cwStartedImmediately: !!state.crosswind,
+        pendingCleared: !state.cwPending,
+        cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
+        hasLine: !!state.cwLine && map.hasLayer(state.cwLine),
+        btnText: document.getElementById('btnCrosswind').innerText,
+      };
+      stopSurvey();
+      r.cleanedUp = !state.crosswind && !state.survey;
+      return JSON.stringify(r);
+    })()`));
+
+    const cwFast = report.crosswindFast;
+    if (!cwFast.surveyAutoStarted || !cwFast.cwStartedImmediately ||
+        !cwFast.pendingCleared || !cwFast.cardVisible || !cwFast.hasLine ||
+        cwFast.btnText !== '退出横切' || !cwFast.cleanedUp) {
+      throw new Error('风向就绪时横切未立即自动开启: ' + JSON.stringify(cwFast));
     }
 
     ws.close();

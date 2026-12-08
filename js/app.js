@@ -82,6 +82,8 @@ const state = {
   recommendLine: null,  // 建议点虚线
   recommendMarker: null,// 建议点标记
   crosswind: null,      // 横切会话 {id, originLat, originLon, axisBearing, ...}
+  cwPending: false,     // 已请求横切、正在等巡测/定位/风向，条件满足后自动开启
+  cwWindPromptShown: false, // 待开启时是否已把「请输风向」提示过一次
   cwLine: null,         // 横切射线
   cwArrow: null,        // 横切行走方向箭头
   cwOrigin: null,       // 横切起点
@@ -702,6 +704,7 @@ function setLocation(lat, lon, acc, manual = false) {
   }
   updateSubmitState();
   refreshWeather(true);
+  refreshCrosswind(); // 若正在等定位开启横切，这里立即尝试
 }
 
 /** 用多个 GPS 点求出的稳健位置更新界面（坐标已完成校准） */
@@ -1651,7 +1654,8 @@ function updateSurveyUI() {
   const acc = s.lastAcc == null ? null : Number(s.lastAcc);
   const accTxt = acc != null ? ` · ±${Math.round(acc)} m` : '';
   let txt = `巡测中 · 已 ${mins} 分钟 · 记录 ${n} 点${accTxt}`;
-  if (!n) txt += ' · 走几步后按气味选择等级提交';
+  if (state.cwPending) txt += ' · 横切准备中（等待定位/风向）';
+  else if (!n) txt += ' · 走几步后按气味选择等级提交';
   else if (due) txt += ` · 距上次评分 ${since} 秒，建议再评一次`;
   els.surveyText.textContent = txt;
   els.surveyText.classList.toggle('due', due);
@@ -1967,11 +1971,83 @@ function fmtCross(cw, cross) {
 function updateCrosswindEntry() {
   if (!els.cwBtn) return;
   // 不置 disabled：禁用按钮点不动也没有任何解释，用户会以为功能坏了。
-  // 未巡测时按钮仍可点，由 startCrosswind() 用 toast 说明需要先开始巡测。
+  // 未巡测时点按钮会自动开始巡测，等定位/风向就绪后自动开启横切。
   els.cwBtn.disabled = false;
-  els.cwBtn.textContent = state.crosswind ? '退出横切' : '横切引导';
-  els.cwBtn.classList.toggle('on', !!state.crosswind);
-  els.cwBtn.classList.toggle('need-survey', !state.survey);
+  els.cwBtn.textContent = state.crosswind
+    ? '退出横切'
+    : (state.cwPending ? '取消横切' : '横切引导');
+  els.cwBtn.classList.toggle('on', !!state.crosswind || !!state.cwPending);
+  els.cwBtn.classList.toggle('need-survey', !state.survey && !state.cwPending);
+}
+
+/** 取消「待开启」的横切请求；不主动结束巡测 */
+function cancelPendingCrosswind(silent) {
+  if (!state.cwPending) return;
+  state.cwPending = false;
+  state.cwWindPromptShown = false;
+  updateCrosswindEntry();
+  if (!silent) {
+    showToast(state.survey
+      ? '已取消横切引导（巡测仍在进行）'
+      : '已取消横切引导', 'info', 2600);
+  }
+}
+
+/**
+ * 横切请求的「待开启」状态：用户点「横切引导」后自动开始巡测，
+ * 等定位和风向都就绪再自动开启横切，避免用户卡在“请先点另一个按钮”。
+ * 返回 true 表示本次已真正开启。
+ */
+function maybeBeginPendingCrosswind() {
+  if (!state.cwPending || state.crosswind) return false;
+  if (!state.survey) {
+    cancelPendingCrosswind(true); // 巡测已结束/被清空：请求作废
+    return false;
+  }
+  const wind = crosswindWind();
+  if (!wind) {
+    els.manual.classList.remove('hidden');
+    setWarn(
+      '横切引导需要风向：请在下方输入风向（来向 0–359°），输入后会自动开启。',
+      true
+    );
+    if (!state.cwWindPromptShown) {
+      state.cwWindPromptShown = true;
+      try {
+        if (els.mwDir && document.activeElement !== els.mwDir) els.mwDir.focus();
+      } catch (_) { /* 忽略 */ }
+      try {
+        if (els.manual.scrollIntoView) {
+          els.manual.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      } catch (_) { /* 忽略 */ }
+    }
+    return false;
+  }
+  if (state.lat == null || state.lon == null) {
+    setWarn('横切引导准备中：正在等待定位，定位成功后会自动开启。', true);
+    return false;
+  }
+
+  state.cwPending = false;
+  state.cwWindPromptShown = false;
+  beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
+  clearWarn();
+  clearRecommendation();
+  updateSurveyGradient(); // 隐藏气味梯度箭头与提示
+  els.crosswind.classList.remove('hidden');
+  updateCrosswindEntry();
+  refreshCrosswind(true);
+  showToast('横切引导已开启：沿粉色虚线垂直于风向横移', 'ok', 3600);
+  if (navigator.vibrate) {
+    try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
+  }
+  try {
+    if (els.crosswind.scrollIntoView) {
+      els.crosswind.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  } catch (_) { /* 忽略 */ }
+  return true;
 }
 
 function beginCrosswindSession(origin, wind) {
@@ -1998,41 +2074,42 @@ function beginCrosswindSession(origin, wind) {
 
 function startCrosswind() {
   if (state.crosswind) { stopCrosswind(); return; }
-  if (!state.survey) {
-    if (!window.isSecureContext) {
-      showToast('横切引导需要 HTTPS 巡测：请用线上版或安卓安装包', 'err', 5200);
-    } else if (!NATGEO.native && !navigator.geolocation) {
-      showToast('此浏览器不支持定位，无法使用横切引导', 'err', 5200);
-    } else {
-      showToast('横切引导需在巡测中使用：先点左侧「开始巡测」', 'err', 5200);
-    }
+  if (state.cwPending) { cancelPendingCrosswind(); return; }
+  if (!window.isSecureContext) {
+    showToast('横切引导需要 HTTPS 定位：请用线上版或安卓安装包', 'err', 5200);
     return;
   }
-  const wind = crosswindWind();
-  if (!wind) {
-    showToast('缺少风向：先刷新天气或手动输入风向', 'err', 5200);
+  if (!NATGEO.native && !navigator.geolocation) {
+    showToast('此浏览器不支持定位，无法使用横切引导', 'err', 5200);
     return;
   }
-  if (state.lat == null || state.lon == null) {
-    showToast('正在定位，稍后再试', 'err', 5200);
-    return;
-  }
-  beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
-  clearRecommendation();
-  updateSurveyGradient(); // 隐藏气味梯度箭头与提示
-  els.crosswind.classList.remove('hidden');
+
+  state.cwPending = true;
+  state.cwWindPromptShown = false;
   updateCrosswindEntry();
-  refreshCrosswind(true);
-  showToast('横切引导已开启：沿粉色虚线垂直于风向横移', 'ok', 3600);
-  if (navigator.vibrate) {
-    try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
+  if (!state.survey) {
+    // 横切必须持续定位：直接自动开始巡测，不再让用户去点「开始巡测」
+    startSurvey();
+    if (!state.survey) {
+      cancelPendingCrosswind(true);
+      return;
+    }
+    showToast('已自动开始巡测：定位和风向就绪后会自动开启横切', 'ok', 4800);
+  } else {
+    showToast('正在准备横切引导：定位和风向就绪后自动开启', 'info', 3200);
   }
+
+  // 条件已满足就立即开启；否则等下一次定位/天气/手动风回调
+  maybeBeginPendingCrosswind();
+  refreshCrosswind();
 }
 
 /** 结束横切；restoreRec=true 且仍在巡测时恢复「下一点建议」 */
 function stopCrosswind(restoreRec, silent) {
   const had = !!state.crosswind;
   state.crosswind = null;
+  state.cwPending = false;
+  state.cwWindPromptShown = false;
   removeCrosswindLayers();
   if (els.crosswind) els.crosswind.classList.add('hidden');
   updateCrosswindEntry();
@@ -2159,6 +2236,8 @@ function crosswindSamples(cw) {
 }
 
 function refreshCrosswind() {
+  // 用户已请求横切但还在等巡测/定位/风向：每次定位或天气更新都尝试开启
+  if (state.cwPending && !state.crosswind) maybeBeginPendingCrosswind();
   const cw = state.crosswind;
   if (!cw) {
     if (els.crosswind) els.crosswind.classList.add('hidden');
