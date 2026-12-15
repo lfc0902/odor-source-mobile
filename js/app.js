@@ -33,8 +33,7 @@ const CONFIG = {
     axisOffsetDeg: 90,   // 横切轴 = 风向 + 90°
     rayLengthM: 600,     // 从当前位置出发的引导线长度
     arrowAheadM: 60,     // 引导箭头放在当前位置前方多少米（始终从蓝点前方指向垂直风向）
-    guideDotIntervalM: 15, // 引导方向上落点标记的间距（与记录提醒步长一致）
-    guideDotCount: 8,    // 当前位置前方最多标出多少个落点
+    guideDotIntervalM: 15, // 下一个引导位置距当前位置的默认距离（与记录提醒步长一致）
     promptStepM: 15,     // 每横移多少米提醒记录
     windToleranceDeg: 15,// 参考风变化超过此值提示重新开始
     maxAlongM: 30,       // 沿风向漂移超过此值提示走直线
@@ -93,7 +92,7 @@ const state = {
   cwWindPromptShown: false, // 待开启时是否已把「请输风向」提示过一次
   cwLine: null,         // 横切射线
   cwArrow: null,        // 横切行走方向箭头
-  cwDots: null,         // 引导方向上的落点标记（每 15 m 一个点）
+  cwNextDot: null,      // 下一个引导位置的点（沿引导路径前方、下一次 15 m 记录提醒处）
   cwOrigin: null,       // 横切起点
   cwPeak: null,         // 气味峰值点
   lastCrosswindId: 0,
@@ -2351,7 +2350,7 @@ function refreshCrosswind() {
   // 风向变化超过容差：旧横切方向已不再垂直于当前风向 → 停用方向引导，等用户重新开始
   const windStale = !!(nav.windChange && nav.windChange.changed);
   cw.windStale = windStale;
-  drawCrosswindLayers(cw, analysis, progress, pos, windStale);
+  drawCrosswindLayers(cw, analysis, progress, pos, windStale, nav);
   renderCrosswind(cw, analysis, {
     progress, along, wind: nowWind, windChange, ageMs, nav, windStale,
   });
@@ -2516,7 +2515,7 @@ function renderCrosswind(cw, a, view) {
   if (els.crosswindHint) {
     els.crosswindHint.innerHTML =
       '地图粉色虚线/箭头每次都从<b>你当前位置（蓝点）</b>出发，指向<b>与风向垂直</b>的巡检方向' +
-      '（沿它横穿，不要顺着风走），并沿引导方向每 15 米用<b>粉色小点</b>标出落点；' +
+      '（沿它横穿，不要顺着风走）；路径前方带白边的<b>粉色圆点</b>=下一个引导位置（下一次 15 米记录提醒处）；' +
       '蓝色箭头仍表示泄漏点的风向/羽流去向（下风），地图上不显示风向文字标签，避免遮挡高概率热区。' +
       '卡片会实时提示前进方向、顺风行进与风向变化。' +
       '横切只帮助确定羽流中心线；' +
@@ -2587,7 +2586,7 @@ function renderCrosswindProfile(cw, a) {
   box.appendChild(axis);
 }
 
-function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
+function drawCrosswindLayers(cw, analysis, progress, pos, windStale, nav) {
   if (!cw) return;
   const origin = { lat: cw.originLat, lon: cw.originLon };
   const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
@@ -2647,31 +2646,32 @@ function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
   }
   if (state.cwArrow.setOpacity) state.cwArrow.setOpacity(windStale ? 0 : 1);
 
-  // 引导方向上的落点标记：从当前位置起沿垂直风向每 15 m 一个粉色小点，
-  // 让用户直观看到会被引导到哪些位置（风向变化停用引导时一并隐藏）
-  const dotPts = [];
+  // 下一个引导位置：沿垂直风向引导路径前方的一个点（下一次 15 m 记录提醒处）；
+  // 路径本身始终由粉色虚线 + 箭头表示，风向变化停用引导时圆点一并隐藏。
+  let nextDotPt = null;
   if (!windStale && guide) {
-    const step = CONFIG.crosswind.guideDotIntervalM || CONFIG.crosswind.promptStepM;
-    const count = CONFIG.crosswind.guideDotCount || 8;
-    for (let k = 1; k <= count; k++) {
-      const p = GEO.destination(guide.anchor.lat, guide.anchor.lon, side, step * k);
-      dotPts.push(toDisp(p[0], p[1]));
+    const step = CONFIG.crosswind.promptStepM || CONFIG.crosswind.guideDotIntervalM || 15;
+    let ahead = step;
+    if (nav && nav.nextPrompt && !nav.nextPrompt.due &&
+        Number.isFinite(nav.nextPrompt.remainM) && nav.nextPrompt.remainM > 0) {
+      ahead = nav.nextPrompt.remainM;
     }
+    if (!(ahead > 0)) ahead = step;
+    const p = GEO.destination(guide.anchor.lat, guide.anchor.lon, side, ahead);
+    nextDotPt = toDisp(p[0], p[1]);
   }
-  const makeDot = (ll) => L.circleMarker(ll, {
-    radius: 4, color: '#ffffff', weight: 1.5,
-    fillColor: '#f472b6', fillOpacity: 0.95, interactive: false,
-  });
-  if (!dotPts.length) {
-    if (state.cwDots) {
-      map.removeLayer(state.cwDots);
-      state.cwDots = null;
+  if (nextDotPt) {
+    if (!state.cwNextDot) {
+      state.cwNextDot = L.circleMarker(nextDotPt, {
+        radius: 6, color: '#ffffff', weight: 2.5,
+        fillColor: '#f472b6', fillOpacity: 1, interactive: false,
+      }).addTo(map);
+    } else {
+      state.cwNextDot.setLatLng(nextDotPt);
     }
-  } else if (!state.cwDots || state.cwDots.getLayers().length !== dotPts.length) {
-    if (state.cwDots) map.removeLayer(state.cwDots);
-    state.cwDots = L.layerGroup(dotPts.map(makeDot)).addTo(map);
-  } else {
-    state.cwDots.getLayers().forEach((m, i) => m.setLatLng(dotPts[i]));
+  } else if (state.cwNextDot) {
+    map.removeLayer(state.cwNextDot);
+    state.cwNextDot = null;
   }
 
   const peak = analysis.peak;
@@ -2695,7 +2695,7 @@ function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
 }
 
 function removeCrosswindLayers() {
-  ['cwLine', 'cwArrow', 'cwDots', 'cwOrigin', 'cwPeak'].forEach((k) => {
+  ['cwLine', 'cwArrow', 'cwNextDot', 'cwOrigin', 'cwPeak'].forEach((k) => {
     if (state[k]) {
       map.removeLayer(state[k]);
       state[k] = null;
@@ -2794,6 +2794,7 @@ function startSurvey() {
   refreshRecommendation(true); // 横切/准备中会隐藏下一点建议
   maybeBeginPendingCrosswind();
   state.cwAutoFromSurvey = false;
+  updateSurveyUI(); // 同步「巡测中 / 横切准备中」文字状态
   if (state.crosswind) {
     setWarn('巡测开始：请从当前位置沿垂直于风向的方向（粉色箭头）移动；感到明显变化可随时提交。');
   } else if (state.cwPending) {

@@ -358,15 +358,9 @@ async function shot(cdp, filename) {
         state.survey.watchId = null;
       }
       const cw = state.crosswind;
-      const dotLayers = state.cwDots ? state.cwDots.getLayers() : [];
-      const dot0 = dotLayers[0] ? dotLayers[0].getLatLng() : null;
-      const dotLast = dotLayers.length
-        ? dotLayers[dotLayers.length - 1].getLatLng() : null;
+      const nd = state.cwNextDot ? state.cwNextDot.getLatLng() : null;
       const d15 = GEO.destination(o.lat, o.lon, 90, CONFIG.crosswind.guideDotIntervalM);
       const d15disp = toDisp(d15[0], d15[1]);
-      const dLast = GEO.destination(o.lat, o.lon, 90,
-        CONFIG.crosswind.guideDotIntervalM * CONFIG.crosswind.guideDotCount);
-      const dLastDisp = toDisp(dLast[0], dLast[1]);
       const peakArrow = document.querySelector('.peak-wind-arrow');
       const r = {
         survey: !!state.survey,
@@ -397,16 +391,14 @@ async function shot(cdp, filename) {
         peakWindVisible: !!state.peakWind && map.hasLayer(state.peakWind),
         peakArrow: peakArrow ? peakArrow.style.transform : '',
         peakTipAbsent: !document.querySelector('.peak-tip'),
-        dotCount: dotLayers.length,
-        dot0: dot0 ? { lat: dot0.lat, lng: dot0.lng } : null,
+        nextDotVisible: !!state.cwNextDot && map.hasLayer(state.cwNextDot),
+        nextDot: nd ? { lat: nd.lat, lng: nd.lng } : null,
         d15disp: { lat: d15disp[0], lng: d15disp[1] },
-        dotLast: dotLast ? { lat: dotLast.lat, lng: dotLast.lng } : null,
-        dLastDisp: { lat: dLastDisp[0], lng: dLastDisp[1] },
         toast: document.getElementById('toast').innerText,
       };
       stopSurvey();
       r.cleanedUp = !state.survey && !state.crosswind && !state.cwPending &&
-        !state.cwDots;
+        !state.cwNextDot;
       return JSON.stringify(r);
     })()`));
     const cwAuto = report.autoCrosswind;
@@ -421,13 +413,9 @@ async function shot(cdp, filename) {
         !cwAuto.recommendHidden || !cwAuto.gradientHidden ||
         !cwAuto.peakWindVisible || !cwAuto.peakTipAbsent ||
         !/rotate\(270(\.0)?deg\)/.test(cwAuto.peakArrow || '') ||
-        cwAuto.dotCount !== 8 ||
-        !cwAuto.dot0 ||
-        Math.abs(cwAuto.dot0.lat - cwAuto.d15disp.lat) > 1e-9 ||
-        Math.abs(cwAuto.dot0.lng - cwAuto.d15disp.lng) > 1e-9 ||
-        !cwAuto.dotLast ||
-        Math.abs(cwAuto.dotLast.lat - cwAuto.dLastDisp.lat) > 1e-9 ||
-        Math.abs(cwAuto.dotLast.lng - cwAuto.dLastDisp.lng) > 1e-9 ||
+        !cwAuto.nextDotVisible || !cwAuto.nextDot ||
+        Math.abs(cwAuto.nextDot.lat - cwAuto.d15disp.lat) > 1e-9 ||
+        Math.abs(cwAuto.nextDot.lng - cwAuto.d15disp.lng) > 1e-9 ||
         !cwAuto.cleanedUp) {
       throw new Error('开始巡测后未自动从当前位置沿垂直风向引导: ' +
         JSON.stringify(cwAuto));
@@ -1101,17 +1089,17 @@ async function shot(cdp, filename) {
       const staleText = document.getElementById('crosswindText').innerText;
       const staleLineOpacity = state.cwLine.options.opacity;
       const staleArrowOpacity = state.cwArrow.options.opacity;
-      const staleDots = state.cwDots ? state.cwDots.getLayers().length : 0;
+      const staleNextDot = !!state.cwNextDot;
       state.weather.wind_direction_10m = 270;
       refreshCrosswind();
       const restoredLineOpacity = state.cwLine.options.opacity;
       const restoredArrowOpacity = state.cwArrow.options.opacity;
-      const restoredDots = state.cwDots ? state.cwDots.getLayers().length : 0;
+      const restoredNextDot = !!state.cwNextDot && map.hasLayer(state.cwNextDot);
       const nav = {
         devText, devWarnOn, devLineStart, devCurDisp, devLineEnd, devArrow,
         devArrowAhead, walkText, resetText, staleText, staleLineOpacity,
-        staleArrowOpacity, staleDots, restoredLineOpacity, restoredArrowOpacity,
-        restoredDots,
+        staleArrowOpacity, staleNextDot, restoredLineOpacity, restoredArrowOpacity,
+        restoredNextDot,
       };
       const push = (dist, level) => {
         const p = GEO.destination(o.lat, o.lon, 0, dist);
@@ -1142,7 +1130,8 @@ async function shot(cdp, filename) {
         // 横切中保留泄漏点风向箭头，但地图上不显示常驻文字标签
         peakWindVisible: !!state.peakWind && map.hasLayer(state.peakWind),
         peakTipAbsent: !document.querySelector('.peak-tip'),
-        dotCount: state.cwDots ? state.cwDots.getLayers().length : 0,
+        nextDotVisible: !!state.cwNextDot && map.hasLayer(state.cwNextDot),
+        nextDotLat: state.cwNextDot ? state.cwNextDot.getLatLng().lat : null,
         hasFusion: !!state.fusion && !state.fusion.error,
         recommendStillHidden: document.getElementById('recommend')
           .classList.contains('hidden'),
@@ -1226,12 +1215,12 @@ async function shot(cdp, filename) {
     if (!/风向已变化/.test(cwNav.staleText) || !/重新开始/.test(cwNav.staleText) ||
         /请沿/.test(cwNav.staleText) || /转向/.test(cwNav.staleText) ||
         cwNav.staleLineOpacity !== 0 || cwNav.staleArrowOpacity !== 0 ||
-        cwNav.staleDots !== 0) {
+        cwNav.staleNextDot) {
       throw new Error('风向变化后仍在沿旧方向引导: ' + JSON.stringify(cwNav));
     }
     if (!(cwNav.restoredLineOpacity > 0) || !(cwNav.restoredArrowOpacity > 0) ||
-        cwNav.restoredDots !== 8) {
-      throw new Error('风向恢复后横切箭头/落点未恢复: ' + JSON.stringify(cwNav));
+        !cwNav.restoredNextDot) {
+      throw new Error('风向恢复后横切箭头/下一位置点未恢复: ' + JSON.stringify(cwNav));
     }
     if (!cwStarted.recommendHidden || !cwStarted.recommendationCleared) {
       throw new Error('横切期间「下一点建议」未隐藏: ' + JSON.stringify(cwStarted));
@@ -1258,11 +1247,15 @@ async function shot(cdp, filename) {
       throw new Error('穿过羽流后的文案应只保留垂直风向引导: ' + cwAnalyzed.text);
     }
     if (!cwAnalyzed.hasFusion || !cwAnalyzed.peakWindVisible ||
-        !cwAnalyzed.peakTipAbsent || cwAnalyzed.dotCount !== 8) {
-      throw new Error('横切中应保留风向箭头、去掉地图文字并标出引导落点: ' + JSON.stringify({
-        hasFusion: cwAnalyzed.hasFusion, peakWindVisible: cwAnalyzed.peakWindVisible,
-        peakTipAbsent: cwAnalyzed.peakTipAbsent, dotCount: cwAnalyzed.dotCount,
-      }));
+        !cwAnalyzed.peakTipAbsent || !cwAnalyzed.nextDotVisible ||
+        !(cwAnalyzed.nextDotLat > cwAnalyzed.curDisp.lat)) {
+      throw new Error('横切中应保留引导路径与风向箭头、去掉地图文字并标出下一个引导位置: ' +
+        JSON.stringify({
+          hasFusion: cwAnalyzed.hasFusion, peakWindVisible: cwAnalyzed.peakWindVisible,
+          peakTipAbsent: cwAnalyzed.peakTipAbsent,
+          nextDotVisible: cwAnalyzed.nextDotVisible, nextDotLat: cwAnalyzed.nextDotLat,
+          curLat: cwAnalyzed.curDisp.lat,
+        }));
     }
     if (!cwAnalyzed.recommendStillHidden) {
       throw new Error('横切记录后「下一点建议」又出现了');
@@ -1291,14 +1284,14 @@ async function shot(cdp, filename) {
         dirSign: state.crosswind.dirSign,
         linePt: state.cwLine.getLatLngs()[1],
         lineStart: state.cwLine.getLatLngs()[0],
-        dot0: state.cwDots.getLayers()[0].getLatLng(),
+        dot0: state.cwNextDot.getLatLng(),
       };
       flipCrosswind();
       const after = {
         dirSign: state.crosswind.dirSign,
         linePt: state.cwLine.getLatLngs()[1],
         lineStart: state.cwLine.getLatLngs()[0],
-        dot0: state.cwDots.getLayers()[0].getLatLng(),
+        dot0: state.cwNextDot.getLatLng(),
         arrowLatLng: state.cwArrow.getLatLng(),
         arrow: !!state.cwArrow && map.hasLayer(state.cwArrow),
         text: document.getElementById('crosswindText').innerText,
@@ -1319,7 +1312,7 @@ async function shot(cdp, filename) {
         cardHidden: document.getElementById('crosswind')
           .classList.contains('hidden'),
         lineGone: !state.cwLine,
-        dotsGone: !state.cwDots,
+        dotsGone: !state.cwNextDot,
         peakGone: !state.cwPeak,
         peakWindRestored: !!state.peakWind && map.hasLayer(state.peakWind),
         btnDisabled: document.getElementById('btnCrosswind').disabled,
