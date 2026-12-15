@@ -33,6 +33,8 @@ const CONFIG = {
     axisOffsetDeg: 90,   // 横切轴 = 风向 + 90°
     rayLengthM: 600,     // 从当前位置出发的引导线长度
     arrowAheadM: 60,     // 引导箭头放在当前位置前方多少米（始终从蓝点前方指向垂直风向）
+    guideDotIntervalM: 15, // 引导方向上落点标记的间距（与记录提醒步长一致）
+    guideDotCount: 8,    // 当前位置前方最多标出多少个落点
     promptStepM: 15,     // 每横移多少米提醒记录
     windToleranceDeg: 15,// 参考风变化超过此值提示重新开始
     maxAlongM: 30,       // 沿风向漂移超过此值提示走直线
@@ -91,6 +93,7 @@ const state = {
   cwWindPromptShown: false, // 待开启时是否已把「请输风向」提示过一次
   cwLine: null,         // 横切射线
   cwArrow: null,        // 横切行走方向箭头
+  cwDots: null,         // 引导方向上的落点标记（每 15 m 一个点）
   cwOrigin: null,       // 横切起点
   cwPeak: null,         // 气味峰值点
   lastCrosswindId: 0,
@@ -1036,64 +1039,31 @@ function renderPeakMarker() {
     interactive: false,
   }).addTo(map);
 
+  // 泄漏点上的风向箭头（蓝箭头=羽流去向/下风）在所有模式下都保留；
+  // 不再在地图上画任何常驻文字标签，避免遮挡高概率热区。
   const wd = peakReferenceWind();
-  // 横切期间（或横切引导准备中）隐藏下风向羽流箭头：它与垂直风向的粉色箭头指向不同，容易被误读为沿风向行走
-  const inCrosswind = !!(state.crosswind || state.cwPending);
-  let tip = '<div class="peak-tip-title">模型最可能泄漏点 · 上风侧</div>';
   if (wd != null) {
     const toB = (wd + 180) % 360;
-    const wdRound = Math.round(wd) % 360;
-    tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
-      '° 吹来，吹向' + dirName(toB) + '</div>';
-    if (inCrosswind) {
-      const cwNow = state.crosswind;
-      if (!cwNow) {
-        tip += '<div class="peak-tip-note">垂直风向横切引导准备中：等待定位/风向，就绪后从当前位置开始引导</div>';
-      } else {
-        const windNow = crosswindWind();
-        const stale = windNow &&
-          FUSION.angDiff(cwNow.windBearing, windNow.bearing) > CONFIG.crosswind.windToleranceDeg;
-        if (stale) {
-          tip += '<div class="peak-tip-note">横切中：风向已变化，请点「重新开始」按新风向重定垂直方向</div>';
-        } else {
-          const cwSide = CROSSWIND.sideBearing(cwNow.axisBearing, cwNow.dirSign);
-          tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
-            Math.round(cwSide) + '°）方向垂直风向移动</div>';
-        }
-      }
-    } else {
-      tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
-
-      // 泄漏点上的箭头只表示羽流去向（下风向），不画指向上风的箭头
-      const downEnd = destination(f.peak.lat, f.peak.lon, toB, 120);
-      const downEndLL = toDisp(downEnd[0], downEnd[1]);
-      const line = L.polyline([peakLL, downEndLL], {
-        color: '#38bdf8',
-        weight: 2.5,
-        opacity: 0.95,
-        interactive: false,
-      });
-      const arrow = L.marker(downEndLL, {
-        icon: L.divIcon({
-          className: 'peak-wind-icon',
-          html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
-            windArrowSvg('peak-wind-svg') + '</span>',
-          iconSize: [18, 18],
-          iconAnchor: [9, 9],
-        }),
-        interactive: false,
-      });
-      state.peakWind = L.layerGroup([line, arrow]).addTo(map);
-    }
+    const downEnd = destination(f.peak.lat, f.peak.lon, toB, 120);
+    const downEndLL = toDisp(downEnd[0], downEnd[1]);
+    const line = L.polyline([peakLL, downEndLL], {
+      color: '#38bdf8',
+      weight: 2.5,
+      opacity: 0.95,
+      interactive: false,
+    });
+    const arrow = L.marker(downEndLL, {
+      icon: L.divIcon({
+        className: 'peak-wind-icon',
+        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
+          windArrowSvg('peak-wind-svg') + '</span>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      }),
+      interactive: false,
+    });
+    state.peakWind = L.layerGroup([line, arrow]).addTo(map);
   }
-  // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
-  state.peakMarker.bindTooltip(tip, {
-    permanent: true,
-    direction: 'top',
-    offset: [0, -7],
-    className: 'peak-tip',
-    opacity: 1,
-  });
 }
 
 /** 把归一化概率画成一张贴在地图上的热区图（单个 imageOverlay，手机上也不卡） */
@@ -2063,7 +2033,7 @@ function maybeBeginPendingCrosswind() {
   beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
   clearWarn();
   clearRecommendation();
-  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 收起泄漏点的下风向箭头
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 保持泄漏点风向箭头
   updateSurveyGradient(); // 隐藏气味梯度箭头与提示
   els.crosswind.classList.remove('hidden');
   updateCrosswindEntry();
@@ -2152,7 +2122,7 @@ function stopCrosswind(restoreRec, silent) {
   removeCrosswindLayers();
   if (els.crosswind) els.crosswind.classList.add('hidden');
   updateCrosswindEntry();
-  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 恢复泄漏点的下风向箭头
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 保持泄漏点风向箭头
   if (had && !silent) showToast('横切引导已结束', 'ok', 2200);
   if (restoreRec !== false && state.survey) {
     updateSurveyGradient(); // 恢复气味增强方向
@@ -2380,10 +2350,7 @@ function refreshCrosswind() {
     ? { lat: state.lat, lon: state.lon } : null;
   // 风向变化超过容差：旧横切方向已不再垂直于当前风向 → 停用方向引导，等用户重新开始
   const windStale = !!(nav.windChange && nav.windChange.changed);
-  if (cw.windStale !== windStale) {
-    cw.windStale = windStale;
-    if (state.fusion && !state.fusion.error) renderPeakMarker();
-  }
+  cw.windStale = windStale;
   drawCrosswindLayers(cw, analysis, progress, pos, windStale);
   renderCrosswind(cw, analysis, {
     progress, along, wind: nowWind, windChange, ageMs, nav, windStale,
@@ -2549,7 +2516,8 @@ function renderCrosswind(cw, a, view) {
   if (els.crosswindHint) {
     els.crosswindHint.innerHTML =
       '地图粉色虚线/箭头每次都从<b>你当前位置（蓝点）</b>出发，指向<b>与风向垂直</b>的巡检方向' +
-      '（沿它横穿，不要顺着风走）；横切中不显示下风向羽流箭头。' +
+      '（沿它横穿，不要顺着风走），并沿引导方向每 15 米用<b>粉色小点</b>标出落点；' +
+      '蓝色箭头仍表示泄漏点的风向/羽流去向（下风），地图上不显示风向文字标签，避免遮挡高概率热区。' +
       '卡片会实时提示前进方向、顺风行进与风向变化。' +
       '横切只帮助确定羽流中心线；' +
       '<b>等级为嗅辨主观评级（1–5），不是仪器浓度</b>。峰值是观测点，不是污染源。';
@@ -2679,6 +2647,33 @@ function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
   }
   if (state.cwArrow.setOpacity) state.cwArrow.setOpacity(windStale ? 0 : 1);
 
+  // 引导方向上的落点标记：从当前位置起沿垂直风向每 15 m 一个粉色小点，
+  // 让用户直观看到会被引导到哪些位置（风向变化停用引导时一并隐藏）
+  const dotPts = [];
+  if (!windStale && guide) {
+    const step = CONFIG.crosswind.guideDotIntervalM || CONFIG.crosswind.promptStepM;
+    const count = CONFIG.crosswind.guideDotCount || 8;
+    for (let k = 1; k <= count; k++) {
+      const p = GEO.destination(guide.anchor.lat, guide.anchor.lon, side, step * k);
+      dotPts.push(toDisp(p[0], p[1]));
+    }
+  }
+  const makeDot = (ll) => L.circleMarker(ll, {
+    radius: 4, color: '#ffffff', weight: 1.5,
+    fillColor: '#f472b6', fillOpacity: 0.95, interactive: false,
+  });
+  if (!dotPts.length) {
+    if (state.cwDots) {
+      map.removeLayer(state.cwDots);
+      state.cwDots = null;
+    }
+  } else if (!state.cwDots || state.cwDots.getLayers().length !== dotPts.length) {
+    if (state.cwDots) map.removeLayer(state.cwDots);
+    state.cwDots = L.layerGroup(dotPts.map(makeDot)).addTo(map);
+  } else {
+    state.cwDots.getLayers().forEach((m, i) => m.setLatLng(dotPts[i]));
+  }
+
   const peak = analysis.peak;
   if (peak && Number.isFinite(Number(peak.lat)) && Number.isFinite(Number(peak.lon))) {
     const ll = toDisp(Number(peak.lat), Number(peak.lon));
@@ -2700,7 +2695,7 @@ function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
 }
 
 function removeCrosswindLayers() {
-  ['cwLine', 'cwArrow', 'cwOrigin', 'cwPeak'].forEach((k) => {
+  ['cwLine', 'cwArrow', 'cwDots', 'cwOrigin', 'cwPeak'].forEach((k) => {
     if (state[k]) {
       map.removeLayer(state[k]);
       state[k] = null;
@@ -2793,7 +2788,7 @@ function startSurvey() {
   state.cwPending = true;
   state.cwAutoFromSurvey = true;
   state.cwWindPromptShown = false;
-  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 收起下风向羽流箭头
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 保持泄漏点风向箭头（蓝箭头=羽流去向）
   updateCrosswindEntry();
   updateSurveyUI();
   refreshRecommendation(true); // 横切/准备中会隐藏下一点建议
