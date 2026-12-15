@@ -31,7 +31,8 @@ const CONFIG = {
   // 横切引导：垂直于风向横移，记录等级剖面找峰值
   crosswind: {
     axisOffsetDeg: 90,   // 横切轴 = 风向 + 90°
-    rayLengthM: 600,     // 射线基础长度（随行走进度延长）
+    rayLengthM: 600,     // 从当前位置出发的引导线长度
+    arrowAheadM: 60,     // 引导箭头放在当前位置前方多少米（始终从蓝点前方指向垂直风向）
     promptStepM: 15,     // 每横移多少米提醒记录
     windToleranceDeg: 15,// 参考风变化超过此值提示重新开始
     maxAlongM: 30,       // 沿风向漂移超过此值提示走直线
@@ -1045,8 +1046,8 @@ function renderPeakMarker() {
       '° 吹来，吹向' + dirName(toB) + '</div>';
     if (inCrosswind) {
       const cwSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
-      tip += '<div class="peak-tip-note">横切中：请沿' + dirName(cwSide) + '（' +
-        Math.round(cwSide) + '°）方向垂直风向横移</div>';
+      tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
+        Math.round(cwSide) + '°）方向垂直风向移动</div>';
     } else {
       tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
 
@@ -2052,8 +2053,8 @@ function maybeBeginPendingCrosswind() {
   refreshCrosswind(true);
   const cwStartSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
   showToast(
-    `横切引导已开启：请沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）方向、` +
-    '垂直风向横移巡检', 'ok', 4200
+    `横切引导已开启：从当前位置出发，请沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）` +
+    '方向、垂直于风向移动', 'ok', 4200
   );
   if (navigator.vibrate) {
     try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
@@ -2178,7 +2179,7 @@ function flipCrosswind() {
   if (state.fusion && !state.fusion.error) renderPeakMarker(); // 更新横切提示中的方向
   refreshCrosswind(true);
   const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
-  showToast(`已掉头：改沿${dirName(side)}（${Math.round(side)}°）方向、垂直风向横移`, 'ok', 2600);
+  showToast(`已掉头：从当前位置改沿${dirName(side)}（${Math.round(side)}°）方向、垂直风向移动`, 'ok', 2600);
   if (navigator.vibrate) {
     try { navigator.vibrate(60); } catch (_) { /* 忽略 */ }
   }
@@ -2353,7 +2354,9 @@ function refreshCrosswind() {
     }
   }
 
-  drawCrosswindLayers(cw, analysis, progress);
+  const pos = state.lat != null && state.lon != null
+    ? { lat: state.lat, lon: state.lon } : null;
+  drawCrosswindLayers(cw, analysis, progress, pos);
   renderCrosswind(cw, analysis, {
     progress, along, wind: nowWind, windChange, ageMs, nav,
   });
@@ -2387,17 +2390,17 @@ function renderCrosswind(cw, a, view) {
   }
 
   const parts = [];
-  // 1) 实时巡检导航横幅：明确「沿哪个方向走」，箭头随行走/掉头方向旋转
+  // 1) 实时巡检导航横幅：始终从当前位置出发，沿与风向垂直的方向移动
   parts.push(
     '<div class="cw-dir">' +
       `<span class="cw-dir-arrow" style="transform:rotate(${side.toFixed(1)}deg)">` +
         windArrowSvg('cw-dir-svg') + '</span>' +
-      `<span class="cw-dir-label">请沿 <b>${sideName}（${roundB(side)}°）</b>方向横移巡检</span>` +
+      `<span class="cw-dir-label">从当前位置出发：请沿 <b>${sideName}（${roundB(side)}°）</b>方向横移巡检</span>` +
     '</div>'
   );
   parts.push(
     `<div class="cw-dir-sub">与风向垂直：风从 <b>${nav.windName}风 ${roundB(cw.windBearing)}°</b> ` +
-    '吹来（垂直于这条来风方向横穿，不要顺着风走）</div>'
+    '吹来（粉色虚线/箭头每次从你当前位置的蓝点画出，垂直于这条来风方向；不要顺着风走）</div>'
   );
 
   // 2) 横移进度与下一次记录提醒
@@ -2416,17 +2419,16 @@ function renderCrosswind(cw, a, view) {
     parts.push('正在定位…');
   }
 
-  // 3) 横向纠偏：偏离横切线时直接告诉往哪边、走多远回去
-  if (nav.deviation) {
-    const d = nav.deviation;
+  // 3) 当前位置引导状态：不再要求走回初始横切线，始终从当前位置重新出发
+  if (nav.offset) {
+    const d = nav.offset;
     if (d.onLine) {
-      parts.push('已对齐横切线（保持垂直于风向横移）');
+      parts.push('引导起点：<b>当前位置</b>（已对齐初始横切面，沿垂直风向前进）');
     } else {
-      const cls = d.warn ? ' class="crosswind-warn"' : '';
       parts.push(
-        `<span${cls}>偏离横切线：在${d.side === 'downwind' ? '下风' : '上风'}侧 ` +
-        `${d.absMeters.toFixed(0)} 米 → 请向 <b>${d.moveTo}（${roundB(d.moveBearing)}°）</b>` +
-        `方向（${d.moveSideLabel}侧）挪回粉色虚线</span>`
+        `相对初始横切面：位于${d.side === 'downwind' ? '下风' : '上风'}侧 ` +
+        `${d.absMeters.toFixed(0)} 米 · 引导起点仍为<b>当前位置</b>，沿垂直风向方向前进即可` +
+        (d.drift ? ' <span class="crosswind-warn">（顺风漂移较多，注意保持垂直于风向）</span>' : '')
       );
     }
   }
@@ -2436,8 +2438,8 @@ function renderCrosswind(cw, a, view) {
     const ww = nav.walkWarn;
     parts.push(
       `<span class="crosswind-warn">当前行进方向（${ww.walkName} ${roundB(ww.walkBearing)}°）` +
-      `与横切方向夹角 ${Math.round(ww.offAxisDeg)}°，疑似顺着风向走：` +
-      `请转向 <b>${ww.shouldTurnName}（${roundB(ww.shouldTurn)}°）</b>，与风向垂直巡检</span>`
+      `与垂直风向夹角 ${Math.round(ww.offAxisDeg)}°，疑似顺着风向走：` +
+      `请从当前位置转向 <b>${ww.shouldTurnName}（${roundB(ww.shouldTurn)}°）</b>，与风向垂直移动</span>`
     );
   }
 
@@ -2455,7 +2457,7 @@ function renderCrosswind(cw, a, view) {
         `${roundB(nav.windChange.currentWindBearing)}°（偏离 ${Math.round(nav.windChange.diffDeg)}°）：` +
         `垂直风向应为 ${roundB(nav.windChange.suggestAxisBearing)}°` +
         `（${nav.windChange.suggestAxisName}–${nav.windChange.suggestAxisBackName}），` +
-        '请点「重新开始」按新风向重定横切线</span>'
+        '请点「重新开始」按新风向从当前位置重定方向</span>'
       );
     }
     if (view.ageMs != null && view.ageMs > CONFIG.weatherMaxAgeMs) {
@@ -2493,8 +2495,9 @@ function renderCrosswind(cw, a, view) {
   renderCrosswindProfile(cw, a);
   if (els.crosswindHint) {
     els.crosswindHint.innerHTML =
-      '地图粉色虚线/箭头 = 横切巡检方向（<b>与风向垂直</b>，沿它横穿，不要顺着风走）；' +
-      '横切中不显示下风向羽流箭头。卡片会实时提示前进方向、偏离纠偏与转向。' +
+      '地图粉色虚线/箭头每次都从<b>你当前位置（蓝点）</b>出发，指向<b>与风向垂直</b>的巡检方向' +
+      '（沿它横穿，不要顺着风走）；横切中不显示下风向羽流箭头。' +
+      '卡片会实时提示前进方向、顺风行进与风向变化。' +
       '横切只帮助确定羽流中心线；' +
       '<b>等级为嗅辨主观评级（1–5），不是仪器浓度</b>。峰值是观测点，不是污染源。';
   }
@@ -2563,16 +2566,21 @@ function renderCrosswindProfile(cw, a) {
   box.appendChild(axis);
 }
 
-function drawCrosswindLayers(cw, analysis, progress) {
+function drawCrosswindLayers(cw, analysis, progress, pos) {
   if (!cw) return;
   const origin = { lat: cw.originLat, lon: cw.originLon };
   const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
-  const len = Math.max(
-    CONFIG.crosswind.rayLengthM,
-    Math.abs(progress || 0) + 200
+  // 引导线/箭头始终从当前位置（蓝点）出发；无当前位置时才回退到横切起点
+  const guide = CROSSWIND.guideRay(
+    pos || null, origin, cw.axisBearing, cw.dirSign,
+    { lengthM: CONFIG.crosswind.rayLengthM, arrowAheadM: CONFIG.crosswind.arrowAheadM }
   );
-  const end = GEO.destination(origin.lat, origin.lon, side, len);
-  const linePts = [toDisp(origin.lat, origin.lon), toDisp(end[0], end[1])];
+  const anchor = guide ? guide.anchor : origin;
+  const endPt = guide ? guide.end : (() => {
+    const e = GEO.destination(origin.lat, origin.lon, side, CONFIG.crosswind.rayLengthM);
+    return { lat: e[0], lon: e[1] };
+  })();
+  const linePts = [toDisp(anchor.lat, anchor.lon), toDisp(endPt.lat, endPt.lon)];
   if (!state.cwLine) {
     state.cwLine = L.polyline(linePts, {
       color: '#f472b6', weight: 3, opacity: 0.9,
@@ -2582,18 +2590,24 @@ function drawCrosswindLayers(cw, analysis, progress) {
     state.cwLine.setLatLngs(linePts);
   }
 
+  // 初始横切起点只作为剖面 0 米参考点（引导线已改为从当前位置出发）
   const oDisp = toDisp(origin.lat, origin.lon);
   if (!state.cwOrigin) {
     state.cwOrigin = L.circleMarker(oDisp, {
       radius: 5, color: '#f472b6', weight: 2,
       fillColor: '#f472b6', fillOpacity: 1, interactive: false,
     }).addTo(map);
-    state.cwOrigin.bindTooltip('横切起点', { direction: 'top' });
+    state.cwOrigin.bindTooltip('横切起点（剖面 0 米）', { direction: 'top' });
   } else {
     state.cwOrigin.setLatLng(oDisp);
   }
 
-  const arrowAt = GEO.destination(origin.lat, origin.lon, side, 80);
+  const arrowAt = guide
+    ? { lat: guide.arrow.lat, lon: guide.arrow.lon }
+    : (() => {
+      const a = GEO.destination(origin.lat, origin.lon, side, CONFIG.crosswind.arrowAheadM);
+      return { lat: a[0], lon: a[1] };
+    })();
   const icon = L.divIcon({
     className: 'cw-arrow',
     html: `<div class="cw-arrow-glyph" style="transform:rotate(${side.toFixed(1)}deg)">` +
@@ -2602,11 +2616,11 @@ function drawCrosswindLayers(cw, analysis, progress) {
     iconAnchor: [16, 16],
   });
   if (!state.cwArrow) {
-    state.cwArrow = L.marker(toDisp(arrowAt[0], arrowAt[1]), {
+    state.cwArrow = L.marker(toDisp(arrowAt.lat, arrowAt.lon), {
       icon, interactive: false, keyboard: false,
     }).addTo(map);
   } else {
-    state.cwArrow.setLatLng(toDisp(arrowAt[0], arrowAt[1]));
+    state.cwArrow.setLatLng(toDisp(arrowAt.lat, arrowAt.lon));
     state.cwArrow.setIcon(icon);
   }
 

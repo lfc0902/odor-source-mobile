@@ -212,11 +212,12 @@ check('navGuide：垂直风向巡检方向与风向命名', () => {
     progress: 50, along: 0, due: false,
     lastPromptProgress: 40, promptStepM: 15, maxAlongM: 30, nearM: 5,
   });
+  assert.strictEqual(g.fromCurrent, true);
   assert.strictEqual(g.side, 0);
   assert.strictEqual(g.sideName, '北');
   assert.strictEqual(g.windName, '西');
-  assert.deepStrictEqual(g.deviation.side, 'line');
-  assert.strictEqual(g.deviation.onLine, true);
+  assert.deepStrictEqual(g.offset.side, 'line');
+  assert.strictEqual(g.offset.onLine, true);
   assert.strictEqual(g.nextPrompt.due, false);
   assert(near(g.nextPrompt.remainM, 5, 1e-9));
   assert.strictEqual(g.walkWarn, null);
@@ -227,33 +228,67 @@ check('navGuide：垂直风向巡检方向与风向命名', () => {
   assert.strictEqual(back.sideName, '南');
 });
 
-check('navGuide：偏离横切线 → 明确纠正方向与上下风侧', () => {
+check('navGuide：只报告相对初始横切面的顺风漂移，不再要求走回横切线', () => {
   // axis=0（南北向），沿 +cross 方向为正；along>0 在下风侧（风向 270 吹向东）
   const down = CW.navGuide({
     windBearing: 270, axisBearing: 0, dirSign: 1,
     progress: 0, along: 40, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
   });
-  assert.strictEqual(down.deviation.side, 'downwind');
-  assert.strictEqual(down.deviation.warn, true);
-  assert.strictEqual(down.deviation.moveBearing, 270);
-  assert.strictEqual(down.deviation.moveTo, '西');
-  assert.strictEqual(down.deviation.moveSideLabel, '上风');
+  assert.strictEqual(down.fromCurrent, true);
+  assert.strictEqual(down.offset.side, 'downwind');
+  assert.strictEqual(down.offset.drift, true);
+  assert.strictEqual(down.deviation, undefined); // 旧的「挪回虚线」纠偏已移除
+  // 引导方向始终是垂直风向的 side，与偏移无关
+  assert.strictEqual(down.side, 0);
+  assert.strictEqual(down.sideName, '北');
 
   const up = CW.navGuide({
     windBearing: 270, axisBearing: 0, dirSign: 1,
     progress: 0, along: -12, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
   });
-  assert.strictEqual(up.deviation.side, 'upwind');
-  assert.strictEqual(up.deviation.warn, false);
-  assert.strictEqual(up.deviation.moveBearing, 90);
-  assert.strictEqual(up.deviation.moveTo, '东');
-  assert.strictEqual(up.deviation.moveSideLabel, '下风');
+  assert.strictEqual(up.offset.side, 'upwind');
+  assert.strictEqual(up.offset.drift, false);
+  assert.strictEqual(up.side, 0);
 
   const edge = CW.navGuide({
     windBearing: 270, axisBearing: 0, dirSign: 1,
     progress: 0, along: 4.9, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
   });
-  assert.strictEqual(edge.deviation.onLine, true);
+  assert.strictEqual(edge.offset.onLine, true);
+});
+
+check('guideRay：始终从当前位置出发，沿垂直风向方向延伸', () => {
+  const cur = { lat: 39.906, lon: 116.4074 };
+  const g = CW.guideRay(cur, ORIGIN, 0, 1, { lengthM: 600, arrowAheadM: 60 });
+  assert(g);
+  assert.strictEqual(g.fromCurrent, true);
+  assert.strictEqual(g.side, 0); // 西风 270° → 横切轴（北）0°
+  assert(near(g.anchor.lat, cur.lat, 1e-12));
+  assert(near(g.anchor.lon, cur.lon, 1e-12));
+  // 终点与箭头都在当前位置正北（垂直于东风/西风风向轴）
+  const backEnd = CW.project(g.end, cur, 0);
+  assert(near(backEnd.d, 600, 1.5));
+  assert(near(Math.abs(backEnd.cross), 600, 1.5));
+  const arrowBack = CW.project(g.arrow, cur, 0);
+  assert(near(arrowBack.cross, 60, 1));
+  assert(near(arrowBack.along, 0, 1));
+  assert(near(g.arrowAheadM, 60, 1e-9));
+  // 锚点不是原点，证明线从当前位置而非旧起点画出
+  const rel = require('../js/fusion.js').rel(cur.lat, cur.lon, g.anchor.lat, g.anchor.lon);
+  assert(near(rel.d, 0, 1e-6));
+
+  // 掉头后从同一当前位置反向（南 180°）
+  const back = CW.guideRay(cur, ORIGIN, 0, -1, { lengthM: 600, arrowAheadM: 60 });
+  assert.strictEqual(back.side, 180);
+  const pBack = CW.project(back.arrow, cur, 0);
+  assert(near(pBack.cross, -60, 1));
+  assert(near(pBack.along, 0, 1));
+
+  // 缺当前位置时回退到横切起点
+  const fb = CW.guideRay(null, ORIGIN, 0, 1, { arrowAheadM: 60 });
+  assert.strictEqual(fb.fromCurrent, false);
+  assert(near(fb.anchor.lat, ORIGIN.lat, 1e-12));
+  assert.strictEqual(CW.guideRay(null, null, 0, 1), null);
 });
 
 check('navGuide：下一次记录提醒倒计时（due 优先）', () => {

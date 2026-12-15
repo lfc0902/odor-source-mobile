@@ -63,7 +63,9 @@
    *   walkBearing, moveDist, windNow, windToleranceDeg, axisOffsetDeg
    * }
    * 说明：
-   *   - along>0 = 位于横切线的下风侧（axis+90 = 风向+180），纠正需朝上风（windBearing）；
+   *   - 引导始终以用户【当前位置】为起点、沿与风向垂直的方向 side 前进；
+   *   - along 只是相对初始横切起点的顺风漂移量（along>0 = 下风侧），仅作信息展示，
+   *     不再要求用户走回固定横切线；
    *   - side = 当前行走/掉头方向（沿横切轴，与风向垂直）；
    *   - walkWarn 仅在近期确实走出 ≥12 m 且行进方向更接近风向（与横切轴夹角 >60°）时给出。
    */
@@ -80,10 +82,11 @@
       (GEO && typeof GEO.dirName === 'function' ? GEO.dirName(deg) : '');
 
     const out = {
+      fromCurrent: true,
       side,
       sideName: nameOf(side),
       windName: nameOf(wind),
-      deviation: null,
+      offset: null,
       nextPrompt: null,
       walkWarn: null,
       windChange: null,
@@ -93,18 +96,12 @@
     if (Number.isFinite(along) && Number.isFinite(wind)) {
       const abs = Math.abs(along);
       const onLine = abs <= nearM;
-      // along>0 在下风侧：需往回（上风，windBearing）挪；along<0 在上风侧：朝下风挪
-      const downwind = along > 0;
-      const moveBearing = norm(downwind ? wind : wind + 180);
-      out.deviation = {
+      out.offset = {
         along,
         absMeters: abs,
         onLine,
-        side: onLine ? 'line' : (downwind ? 'downwind' : 'upwind'),
-        warn: abs > maxAlong,
-        moveBearing,
-        moveTo: nameOf(moveBearing),
-        moveSideLabel: downwind ? '上风' : '下风',
+        side: onLine ? 'line' : (along > 0 ? 'downwind' : 'upwind'),
+        drift: abs > maxAlong,
       };
     }
 
@@ -168,6 +165,38 @@
     if (!p) return null;
     p = GEO.destination(p[0], p[1], norm(axis + 90), y);
     return p || null;
+  }
+
+  /**
+   * 从当前位置出发的垂直风向引导射线（纯函数）。
+   * 起点 = point（用户当前位置；缺失时回退 origin），方向 = sideBearing(axisBearing, dirSign)，
+   * 即用户走到哪里，引导线/箭头就从哪里开始、始终指向与风向垂直的方向。
+   */
+  function guideRay(point, origin, axisBearing, dirSign, opts) {
+    const o = opts || {};
+    const side = sideBearing(axisBearing, dirSign);
+    const ok = (p) =>
+      !!p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+    const fromCurrent = ok(point);
+    const base = fromCurrent ? point : origin;
+    if (!ok(base) || !GEO) return null;
+    const lat = Number(base.lat);
+    const lon = Number(base.lon);
+    const length = Number(o.lengthM) > 0 ? Number(o.lengthM) : 600;
+    let ahead = Number(o.arrowAheadM) > 0 ? Number(o.arrowAheadM) : 60;
+    if (ahead > length) ahead = length;
+    const end = GEO.destination(lat, lon, side, length);
+    const arrow = GEO.destination(lat, lon, side, ahead);
+    if (!end || !arrow) return null;
+    return {
+      fromCurrent,
+      side,
+      anchor: { lat, lon },
+      end: { lat: end[0], lon: end[1] },
+      arrow: { lat: arrow[0], lon: arrow[1] },
+      lengthM: length,
+      arrowAheadM: ahead,
+    };
   }
 
   /**
@@ -300,5 +329,5 @@
     return out;
   }
 
-  return { sideBearing, project, unproject, analyze, navGuide };
+  return { sideBearing, project, unproject, guideRay, analyze, navGuide };
 });

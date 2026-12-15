@@ -935,13 +935,55 @@ async function shot(cdp, filename) {
         dirArrowRotate: document.querySelector('#crosswindText .cw-dir-arrow')
           .style.transform,
         mapArrowSvg: !!document.querySelector('.cw-arrow-glyph svg'),
+        lineStart: (() => {
+          const p = state.cwLine.getLatLngs()[0];
+          return { lat: p.lat, lng: p.lng };
+        })(),
+        curDisp: (() => {
+          const p = toDisp(o.lat, o.lon);
+          return { lat: p[0], lng: p[1] };
+        })(),
+        lineEnd: (() => {
+          const p = state.cwLine.getLatLngs()[1];
+          return { lat: p.lat, lng: p.lng };
+        })(),
+        arrowAhead: (() => {
+          const a = GEO.destination(o.lat, o.lon, 0, CONFIG.crosswind.arrowAheadM);
+          const d = toDisp(a[0], a[1]);
+          return { lat: d[0], lng: d[1] };
+        })(),
+        arrowLatLng: (() => {
+          const p = state.cwArrow.getLatLng();
+          return { lat: p.lat, lng: p.lng };
+        })(),
       };
-      // —— 实时导航：沿风向偏离纠偏 & 顺风行进检测 ——
+      // —— 实时导航：引导线/箭头从当前位置出发；顺风漂移只作信息提示 ——
       const down = GEO.destination(o.lat, o.lon, 90, 40); // 西风 270° 的下风侧（东）40 m
       state.lat = down[0]; state.lon = down[1];
       refreshCrosswind();
       const devText = document.getElementById('crosswindText').innerText;
       const devWarnOn = document.querySelectorAll('#crosswindText .crosswind-warn').length;
+      const devLineStart = (() => {
+        const p = state.cwLine.getLatLngs()[0];
+        return { lat: p.lat, lng: p.lng };
+      })();
+      const devCurDisp = (() => {
+        const p = toDisp(down[0], down[1]);
+        return { lat: p[0], lng: p[1] };
+      })();
+      const devLineEnd = (() => {
+        const p = state.cwLine.getLatLngs()[1];
+        return { lat: p.lat, lng: p.lng };
+      })();
+      const devArrow = (() => {
+        const p = state.cwArrow.getLatLng();
+        return { lat: p.lat, lng: p.lng };
+      })();
+      const devArrowAhead = (() => {
+        const a = GEO.destination(down[0], down[1], 0, CONFIG.crosswind.arrowAheadM);
+        const d = toDisp(a[0], a[1]);
+        return { lat: d[0], lng: d[1] };
+      })();
       const west30 = GEO.destination(down[0], down[1], 270, 30);
       state.survey.trail = [[west30[0], west30[1], Date.now()]];
       refreshCrosswind();
@@ -950,7 +992,10 @@ async function shot(cdp, filename) {
       state.survey.trail = [];
       refreshCrosswind();
       const resetText = document.getElementById('crosswindText').innerText;
-      const nav = { devText, devWarnOn, walkText, resetText };
+      const nav = {
+        devText, devWarnOn, devLineStart, devCurDisp, devLineEnd, devArrow,
+        devArrowAhead, walkText, resetText,
+      };
       const push = (dist, level) => {
         const p = GEO.destination(o.lat, o.lon, 0, dist);
         state.lat = p[0]; state.lon = p[1];
@@ -984,6 +1029,15 @@ async function shot(cdp, filename) {
           .classList.contains('hidden'),
         gradientHidden: document.getElementById('surveyGrad')
           .classList.contains('hidden') && !state.gradientLayer,
+        // 走完剖面后：引导线起点仍应贴着用户当前位置（p50 在正北 50 m）
+        lineStart: (() => {
+          const p = state.cwLine.getLatLngs()[0];
+          return { lat: p.lat, lng: p.lng };
+        })(),
+        curDisp: (() => {
+          const p = toDisp(state.lat, state.lon);
+          return { lat: p[0], lng: p[1] };
+        })(),
       };
       return JSON.stringify({ started, nav, analyzed });
     })()`));
@@ -1004,28 +1058,49 @@ async function shot(cdp, filename) {
         !cwStarted.hasArrow) {
       throw new Error('横切引导 UI/图层缺失: ' + JSON.stringify(cwStarted));
     }
-    // 实时导航横幅：明确「请沿 北（0°）方向横移巡检」+ 旋转方向箭头 + 垂直风向说明
-    if (!/请沿 北（0°）方向横移巡检/.test(cwStarted.text) ||
+    // 实时导航横幅：从当前位置出发「请沿 北（0°）方向横移巡检」+ 旋转方向箭头 + 垂直风向说明
+    if (!/从当前位置出发：请沿 北（0°）方向横移巡检/.test(cwStarted.text) ||
         !/与风向垂直/.test(cwStarted.text) ||
         !/西风 270°/.test(cwStarted.text) ||
+        !/粉色虚线\/箭头每次从你当前位置的蓝点画出/.test(cwStarted.text) ||
         !cwStarted.hasDirArrow ||
         !/rotate\(0(\.0)?deg\)/.test(cwStarted.dirArrowRotate) ||
         !cwStarted.mapArrowSvg) {
       throw new Error('横切实时导航方向横幅错误: ' + JSON.stringify(cwStarted));
     }
-    if (!/偏离横切线/.test(cwNav.devText) || !/下风侧 40 米/.test(cwNav.devText) ||
-        !/向\s*西（270°）/.test(cwNav.devText) || !/上风侧/.test(cwNav.devText) ||
+    // 开启瞬间：粉色引导线起点=当前位置（蓝点），终点在正北，箭头在当前位置正北 60 m
+    if (Math.abs(cwStarted.lineStart.lat - cwStarted.curDisp.lat) > 1e-9 ||
+        Math.abs(cwStarted.lineStart.lng - cwStarted.curDisp.lng) > 1e-9 ||
+        !(cwStarted.lineEnd.lat > cwStarted.lineStart.lat) ||
+        Math.abs(cwStarted.arrowLatLng.lat - cwStarted.arrowAhead.lat) > 1e-9 ||
+        Math.abs(cwStarted.arrowLatLng.lng - cwStarted.arrowAhead.lng) > 1e-9) {
+      throw new Error('横切引导线未从当前位置出发: ' + JSON.stringify(cwStarted));
+    }
+    // 漂移 40 m 到东侧（下风）后：引导线/箭头应改从新当前位置出发，仍然朝北，
+    // 不再出现旧的「偏离横切线 → 挪回虚线」指令
+    if (!/相对初始横切面/.test(cwNav.devText) || !/下风侧 40 米/.test(cwNav.devText) ||
+        !/引导起点仍为\s*当前位置/.test(cwNav.devText) ||
+        /偏离横切线/.test(cwNav.devText) || /挪回/.test(cwNav.devText) ||
+        /请向/.test(cwNav.devText) ||
         cwNav.devWarnOn < 1) {
-      throw new Error('横切偏离纠偏提示错误: ' + JSON.stringify(cwNav));
+      throw new Error('横切当前位置引导/漂移提示错误: ' + JSON.stringify(cwNav));
+    }
+    if (Math.abs(cwNav.devLineStart.lat - cwNav.devCurDisp.lat) > 1e-9 ||
+        Math.abs(cwNav.devLineStart.lng - cwNav.devCurDisp.lng) > 1e-9 ||
+        !(cwNav.devLineEnd.lat > cwNav.devLineStart.lat) ||
+        Math.abs(cwNav.devArrow.lat - cwNav.devArrowAhead.lat) > 1e-9 ||
+        Math.abs(cwNav.devArrow.lng - cwNav.devArrowAhead.lng) > 1e-9) {
+      throw new Error('移动后横切引导线未重新锚定到当前位置: ' + JSON.stringify(cwNav));
     }
     if (!/顺着风向走/.test(cwNav.walkText) ||
         !/当前行进方向（东 90°）/.test(cwNav.walkText) ||
-        !/请转向 北（0°）/.test(cwNav.walkText)) {
+        !/请从当前位置转向 北（0°）/.test(cwNav.walkText)) {
       throw new Error('横切顺风行进提醒错误: ' + JSON.stringify(cwNav));
     }
-    if (/偏离横切线/.test(cwNav.resetText) || /顺着风向走/.test(cwNav.resetText) ||
-        !/请沿 北（0°）方向横移巡检/.test(cwNav.resetText) ||
-        !/已对齐横切线/.test(cwNav.resetText)) {
+    if (/偏离横切线/.test(cwNav.resetText) || /挪回/.test(cwNav.resetText) ||
+        /顺着风向走/.test(cwNav.resetText) ||
+        !/从当前位置出发：请沿 北（0°）方向横移巡检/.test(cwNav.resetText) ||
+        !/引导起点：\s*当前位置/.test(cwNav.resetText)) {
       throw new Error('横切导航复位错误: ' + JSON.stringify(cwNav));
     }
     if (!cwStarted.recommendHidden || !cwStarted.recommendationCleared) {
@@ -1057,6 +1132,12 @@ async function shot(cdp, filename) {
     if (!cwAnalyzed.gradientHidden) {
       throw new Error('横切期间气味梯度箭头未隐藏');
     }
+    if (Math.abs(cwAnalyzed.lineStart.lat - cwAnalyzed.curDisp.lat) > 1e-9 ||
+        Math.abs(cwAnalyzed.lineStart.lng - cwAnalyzed.curDisp.lng) > 1e-9) {
+      throw new Error('剖面记录后横切引导线未跟随当前位置: ' + JSON.stringify({
+        lineStart: cwAnalyzed.lineStart, curDisp: cwAnalyzed.curDisp,
+      }));
+    }
 
     await evalJs(cdp,
       'document.getElementById("crosswind").scrollIntoView({block:"center"}); true');
@@ -1064,14 +1145,21 @@ async function shot(cdp, filename) {
     await shot(cdp, '_e2e_crosswind.png');
 
     report.crosswindLifecycle = JSON.parse(await evalJs(cdp, `(() => {
+      const curDispLife = (() => {
+        const p = toDisp(state.lat, state.lon);
+        return { lat: p[0], lng: p[1] };
+      })();
       const before = {
         dirSign: state.crosswind.dirSign,
         linePt: state.cwLine.getLatLngs()[1],
+        lineStart: state.cwLine.getLatLngs()[0],
       };
       flipCrosswind();
       const after = {
         dirSign: state.crosswind.dirSign,
         linePt: state.cwLine.getLatLngs()[1],
+        lineStart: state.cwLine.getLatLngs()[0],
+        arrowLatLng: state.cwArrow.getLatLng(),
         arrow: !!state.cwArrow && map.hasLayer(state.cwArrow),
         text: document.getElementById('crosswindText').innerText,
         dirArrow: document.querySelector('#crosswindText .cw-dir-arrow')
@@ -1079,9 +1167,12 @@ async function shot(cdp, filename) {
         mapArrow: document.querySelector('.cw-arrow-glyph').style.transform,
         toast: document.getElementById('toast').innerText,
       };
+      before.lineStart = { lat: before.lineStart.lat, lng: before.lineStart.lng };
+      after.lineStart = { lat: after.lineStart.lat, lng: after.lineStart.lng };
+      after.arrowLatLng = { lat: after.arrowLatLng.lat, lng: after.arrowLatLng.lng };
       stopSurvey();
       return JSON.stringify({
-        before, after,
+        before, after, curDispLife,
         stopped: !state.survey && !state.crosswind,
         cardHidden: document.getElementById('crosswind')
           .classList.contains('hidden'),
@@ -1099,14 +1190,24 @@ async function shot(cdp, filename) {
     if (cwf.before.dirSign !== 1 || cwf.after.dirSign !== -1) {
       throw new Error('掉头未反转行走方向: ' + JSON.stringify(cwf));
     }
-    // 起点固定，射线从北翻到南；经度几乎不变（子午线方向），只比较纬度
-    if (Math.abs(cwf.before.linePt.lat - cwf.after.linePt.lat) < 1e-4) {
+    // 掉头前后：引导线起点都贴在当前位置，终点从当前位置以北翻到以南；
+    // 经度几乎不变（子午线方向），只比较纬度
+    if (Math.abs(cwf.before.lineStart.lat - cwf.curDispLife.lat) > 1e-9 ||
+        Math.abs(cwf.before.lineStart.lng - cwf.curDispLife.lng) > 1e-9 ||
+        Math.abs(cwf.after.lineStart.lat - cwf.curDispLife.lat) > 1e-9 ||
+        Math.abs(cwf.after.lineStart.lng - cwf.curDispLife.lng) > 1e-9) {
+      throw new Error('掉头前后横切引导线未锚定当前位置: ' + JSON.stringify(cwf));
+    }
+    if (Math.abs(cwf.before.linePt.lat - cwf.after.linePt.lat) < 1e-4 ||
+        !(cwf.before.linePt.lat > cwf.curDispLife.lat) ||
+        !(cwf.after.linePt.lat < cwf.curDispLife.lat)) {
       throw new Error('掉头后横切射线未更新: ' + JSON.stringify(cwf));
     }
     if (!cwf.after.arrow || !/已越过峰值/.test(cwf.after.text) ||
-        !/请沿 南（180°）方向横移巡检/.test(cwf.after.text) ||
+        !/从当前位置出发：请沿 南（180°）方向横移巡检/.test(cwf.after.text) ||
         !/rotate\(180(\.0)?deg\)/.test(cwf.after.dirArrow) ||
-        !/rotate\(180(\.0)?deg\)/.test(cwf.after.mapArrow)) {
+        !/rotate\(180(\.0)?deg\)/.test(cwf.after.mapArrow) ||
+        !/从当前位置改沿南（180°）方向/.test(cwf.after.toast)) {
       throw new Error('掉头后箭头/状态文案错误: ' + JSON.stringify(cwf));
     }
     if (!cwf.stopped || !cwf.cardHidden || !cwf.lineGone || !cwf.peakGone ||
@@ -1132,6 +1233,12 @@ async function shot(cdp, filename) {
         pendingCleared: !state.cwPending,
         cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
         hasLine: !!state.cwLine && map.hasLayer(state.cwLine),
+        lineStartAtCurrent: (() => {
+          const p = state.cwLine.getLatLngs()[0];
+          const d = toDisp(o.lat, o.lon);
+          return Math.abs(p.lat - d[0]) < 1e-9 && Math.abs(p.lng - d[1]) < 1e-9;
+        })(),
+        text: document.getElementById('crosswindText').innerText,
         btnText: document.getElementById('btnCrosswind').innerText,
       };
       stopSurvey();
@@ -1142,6 +1249,8 @@ async function shot(cdp, filename) {
     const cwFast = report.crosswindFast;
     if (!cwFast.surveyAutoStarted || !cwFast.cwStartedImmediately ||
         !cwFast.pendingCleared || !cwFast.cardVisible || !cwFast.hasLine ||
+        !cwFast.lineStartAtCurrent ||
+        !/从当前位置出发：请沿 北（0°）方向横移巡检/.test(cwFast.text) ||
         cwFast.btnText !== '退出横切' || !cwFast.cleanedUp) {
       throw new Error('风向就绪时横切未立即自动开启: ' + JSON.stringify(cwFast));
     }
