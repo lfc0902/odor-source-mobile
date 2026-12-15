@@ -1045,9 +1045,17 @@ function renderPeakMarker() {
     tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
       '° 吹来，吹向' + dirName(toB) + '</div>';
     if (inCrosswind) {
-      const cwSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
-      tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
-        Math.round(cwSide) + '°）方向垂直风向移动</div>';
+      const cwNow = state.crosswind;
+      const windNow = crosswindWind();
+      const stale = windNow &&
+        FUSION.angDiff(cwNow.windBearing, windNow.bearing) > CONFIG.crosswind.windToleranceDeg;
+      if (stale) {
+        tip += '<div class="peak-tip-note">横切中：风向已变化，请点「重新开始」按新风向重定垂直方向</div>';
+      } else {
+        const cwSide = CROSSWIND.sideBearing(cwNow.axisBearing, cwNow.dirSign);
+        tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
+          Math.round(cwSide) + '°）方向垂直风向移动</div>';
+      }
     } else {
       tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
 
@@ -2356,9 +2364,15 @@ function refreshCrosswind() {
 
   const pos = state.lat != null && state.lon != null
     ? { lat: state.lat, lon: state.lon } : null;
-  drawCrosswindLayers(cw, analysis, progress, pos);
+  // 风向变化超过容差：旧横切方向已不再垂直于当前风向 → 停用方向引导，等用户重新开始
+  const windStale = !!(nav.windChange && nav.windChange.changed);
+  if (cw.windStale !== windStale) {
+    cw.windStale = windStale;
+    if (state.fusion && !state.fusion.error) renderPeakMarker();
+  }
+  drawCrosswindLayers(cw, analysis, progress, pos, windStale);
   renderCrosswind(cw, analysis, {
-    progress, along, wind: nowWind, windChange, ageMs, nav,
+    progress, along, wind: nowWind, windChange, ageMs, nav, windStale,
   });
   els.crosswind.classList.remove('hidden');
   updateCrosswindEntry();
@@ -2382,6 +2396,9 @@ function renderCrosswind(cw, a, view) {
   });
   const side = nav.side;
   const sideName = nav.sideName;
+  const windStale = typeof view.windStale === 'boolean'
+    ? view.windStale
+    : !!(nav.windChange && nav.windChange.changed);
   const roundB = (d) => Math.round(((d % 360) + 360) % 360) % 360;
 
   if (els.crosswindBadge) {
@@ -2390,18 +2407,33 @@ function renderCrosswind(cw, a, view) {
   }
 
   const parts = [];
-  // 1) 实时巡检导航横幅：始终从当前位置出发，沿与风向垂直的方向移动
-  parts.push(
-    '<div class="cw-dir">' +
-      `<span class="cw-dir-arrow" style="transform:rotate(${side.toFixed(1)}deg)">` +
-        windArrowSvg('cw-dir-svg') + '</span>' +
-      `<span class="cw-dir-label">从当前位置出发：请沿 <b>${sideName}（${roundB(side)}°）</b>方向横移巡检</span>` +
-    '</div>'
-  );
-  parts.push(
-    `<div class="cw-dir-sub">与风向垂直：风从 <b>${nav.windName}风 ${roundB(cw.windBearing)}°</b> ` +
-    '吹来（粉色虚线/箭头每次从你当前位置的蓝点画出，垂直于这条来风方向；不要顺着风走）</div>'
-  );
+  // 1) 实时巡检导航横幅：始终从当前位置出发，沿与风向垂直的方向移动；
+  //    风向变化超过容差时旧方向不再垂直于当前风向 → 停用方向引导，只提示重新开始
+  if (windStale) {
+    const wc = nav.windChange;
+    parts.push(
+      '<div class="cw-dir">' +
+        '<span class="cw-dir-label"><span class="crosswind-warn">风向已变化：</span>' +
+        '请点「重新开始」按新风向从当前位置重定垂直方向</span>' +
+      '</div>'
+    );
+    parts.push(
+      `<div class="cw-dir-sub">当前风 <b>${wc.currentWindName}风 ${roundB(wc.currentWindBearing)}°</b> ` +
+      '与开始时不同；为保证只沿垂直于风向的方向引导，旧方向的横切箭头已停用</div>'
+    );
+  } else {
+    parts.push(
+      '<div class="cw-dir">' +
+        `<span class="cw-dir-arrow" style="transform:rotate(${side.toFixed(1)}deg)">` +
+          windArrowSvg('cw-dir-svg') + '</span>' +
+        `<span class="cw-dir-label">从当前位置出发：请沿 <b>${sideName}（${roundB(side)}°）</b>方向横移巡检</span>` +
+      '</div>'
+    );
+    parts.push(
+      `<div class="cw-dir-sub">与风向垂直：风从 <b>${nav.windName}风 ${roundB(cw.windBearing)}°</b> ` +
+      '吹来（粉色虚线/箭头每次从你当前位置的蓝点画出，垂直于这条来风方向；不要顺着风走）</div>'
+    );
+  }
 
   // 2) 横移进度与下一次记录提醒
   if (view.progress != null) {
@@ -2423,7 +2455,14 @@ function renderCrosswind(cw, a, view) {
   if (nav.offset) {
     const d = nav.offset;
     if (d.onLine) {
-      parts.push('引导起点：<b>当前位置</b>（已对齐初始横切面，沿垂直风向前进）');
+      parts.push(windStale
+        ? '引导起点：<b>当前位置</b>（风向已变，等待重新确定垂直方向）'
+        : '引导起点：<b>当前位置</b>（已对齐初始横切面，沿垂直风向前进）');
+    } else if (windStale) {
+      parts.push(
+        `相对初始横切面：位于${d.side === 'downwind' ? '下风' : '上风'}侧 ` +
+        `${d.absMeters.toFixed(0)} 米（仅作参考；风向已变，等待重新确定垂直方向）`
+      );
     } else {
       parts.push(
         `相对初始横切面：位于${d.side === 'downwind' ? '下风' : '上风'}侧 ` +
@@ -2433,8 +2472,8 @@ function renderCrosswind(cw, a, view) {
     }
   }
 
-  // 4) 行进方向检查：如果实际在沿风向走，立即提醒转向垂直风向
-  if (nav.walkWarn) {
+  // 4) 行进方向检查：如果实际在沿风向走，立即提醒转向垂直风向（风向已变时不引导旧方向）
+  if (nav.walkWarn && !windStale) {
     const ww = nav.walkWarn;
     parts.push(
       `<span class="crosswind-warn">当前行进方向（${ww.walkName} ${roundB(ww.walkBearing)}°）` +
@@ -2486,7 +2525,7 @@ function renderCrosswind(cw, a, view) {
   } else if (a.status === 'crossed') {
     parts.push(
       `已穿过羽流：峰值等级 ${a.peak.level}，横移 ${fmtCross(cw, a.peak.cross)} 米。` +
-      '可掉头复测，或结束横切沿上风方向追源。'
+      '可点「掉头」沿垂直风向原路复测，或结束横切查看融合定位结果（横切中只指引垂直风向方向）。'
     );
   }
 
@@ -2566,7 +2605,7 @@ function renderCrosswindProfile(cw, a) {
   box.appendChild(axis);
 }
 
-function drawCrosswindLayers(cw, analysis, progress, pos) {
+function drawCrosswindLayers(cw, analysis, progress, pos, windStale) {
   if (!cw) return;
   const origin = { lat: cw.originLat, lon: cw.originLon };
   const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
@@ -2583,11 +2622,12 @@ function drawCrosswindLayers(cw, analysis, progress, pos) {
   const linePts = [toDisp(anchor.lat, anchor.lon), toDisp(endPt.lat, endPt.lon)];
   if (!state.cwLine) {
     state.cwLine = L.polyline(linePts, {
-      color: '#f472b6', weight: 3, opacity: 0.9,
+      color: '#f472b6', weight: 3, opacity: windStale ? 0 : 0.9,
       dashArray: '8 8', interactive: false,
     }).addTo(map);
   } else {
     state.cwLine.setLatLngs(linePts);
+    state.cwLine.setStyle({ opacity: windStale ? 0 : 0.9 });
   }
 
   // 初始横切起点只作为剖面 0 米参考点（引导线已改为从当前位置出发）
@@ -2617,12 +2657,13 @@ function drawCrosswindLayers(cw, analysis, progress, pos) {
   });
   if (!state.cwArrow) {
     state.cwArrow = L.marker(toDisp(arrowAt.lat, arrowAt.lon), {
-      icon, interactive: false, keyboard: false,
+      icon, interactive: false, keyboard: false, opacity: windStale ? 0 : 1,
     }).addTo(map);
   } else {
     state.cwArrow.setLatLng(toDisp(arrowAt.lat, arrowAt.lon));
     state.cwArrow.setIcon(icon);
   }
+  if (state.cwArrow.setOpacity) state.cwArrow.setOpacity(windStale ? 0 : 1);
 
   const peak = analysis.peak;
   if (peak && Number.isFinite(Number(peak.lat)) && Number.isFinite(Number(peak.lon))) {
@@ -3175,6 +3216,16 @@ locate();
 // PWA：注册离线壳（HTTPS 或 localhost 下生效；APK 内由安装包自带资源，跳过 SW）
 if ('serviceWorker' in navigator && !NATGEO.native) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // 已有旧 SW 控制时，新 SW 接管后自动刷新一次，避免继续运行缓存里的旧 JS
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      try { location.reload(); } catch (_) { /* 忽略 */ }
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => { try { reg.update(); } catch (_) { /* 忽略 */ } })
+      .catch(() => {});
   });
 }

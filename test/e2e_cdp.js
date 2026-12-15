@@ -149,7 +149,7 @@ async function shot(cdp, filename) {
         !/嗅探精灵/.test(report.branding.brand)) {
       throw new Error('应用名不是「嗅探精灵」: ' + JSON.stringify(report.branding));
     }
-    if (!/download\/xiutan-jingling-1\.0\.apk$/.test(report.branding.href || '') ||
+    if (!/download\/xiutan-jingling-1\.0\.apk(\?.*)?$/.test(report.branding.href || '') ||
         !report.branding.visible) {
       throw new Error('下载安卓安装包入口缺失: ' + JSON.stringify(report.branding));
     }
@@ -992,9 +992,20 @@ async function shot(cdp, filename) {
       state.survey.trail = [];
       refreshCrosswind();
       const resetText = document.getElementById('crosswindText').innerText;
+      // 风向变化超过 15°：旧横切方向不再垂直于当前风向 → 必须停用方向引导、只提示重新开始
+      state.weather.wind_direction_10m = 290;
+      refreshCrosswind();
+      const staleText = document.getElementById('crosswindText').innerText;
+      const staleLineOpacity = state.cwLine.options.opacity;
+      const staleArrowOpacity = state.cwArrow.options.opacity;
+      state.weather.wind_direction_10m = 270;
+      refreshCrosswind();
+      const restoredLineOpacity = state.cwLine.options.opacity;
+      const restoredArrowOpacity = state.cwArrow.options.opacity;
       const nav = {
         devText, devWarnOn, devLineStart, devCurDisp, devLineEnd, devArrow,
-        devArrowAhead, walkText, resetText,
+        devArrowAhead, walkText, resetText, staleText, staleLineOpacity,
+        staleArrowOpacity, restoredLineOpacity, restoredArrowOpacity,
       };
       const push = (dist, level) => {
         const p = GEO.destination(o.lat, o.lon, 0, dist);
@@ -1103,6 +1114,15 @@ async function shot(cdp, filename) {
         !/引导起点：\s*当前位置/.test(cwNav.resetText)) {
       throw new Error('横切导航复位错误: ' + JSON.stringify(cwNav));
     }
+    // 风向变化 20° 后：不得再给出旧方向（北 0°）的行走引导，箭头停用
+    if (!/风向已变化/.test(cwNav.staleText) || !/重新开始/.test(cwNav.staleText) ||
+        /请沿/.test(cwNav.staleText) || /转向/.test(cwNav.staleText) ||
+        cwNav.staleLineOpacity !== 0 || cwNav.staleArrowOpacity !== 0) {
+      throw new Error('风向变化后仍在沿旧方向引导: ' + JSON.stringify(cwNav));
+    }
+    if (!(cwNav.restoredLineOpacity > 0) || !(cwNav.restoredArrowOpacity > 0)) {
+      throw new Error('风向恢复后横切箭头未恢复: ' + JSON.stringify(cwNav));
+    }
     if (!cwStarted.recommendHidden || !cwStarted.recommendationCleared) {
       throw new Error('横切期间「下一点建议」未隐藏: ' + JSON.stringify(cwStarted));
     }
@@ -1120,6 +1140,12 @@ async function shot(cdp, filename) {
     }
     if (!/与风向垂直/.test(cwAnalyzed.text)) {
       throw new Error('横切指引未强调垂直风向: ' + cwAnalyzed.text);
+    }
+    if (/沿上风方向|追源|挪回|偏离横切线|请向/.test(cwAnalyzed.text)) {
+      throw new Error('横切文案出现非垂直风向的行走引导: ' + cwAnalyzed.text);
+    }
+    if (!/可点「掉头」沿垂直风向原路复测/.test(cwAnalyzed.text)) {
+      throw new Error('穿过羽流后的文案应只保留垂直风向引导: ' + cwAnalyzed.text);
     }
     if (!cwAnalyzed.hasFusion || !cwAnalyzed.peakWindHidden) {
       throw new Error('横切中泄漏点下风向箭头未隐藏: ' + JSON.stringify({
