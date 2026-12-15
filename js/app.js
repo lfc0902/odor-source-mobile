@@ -87,6 +87,7 @@ const state = {
   recommendMarker: null,// 建议点标记
   crosswind: null,      // 横切会话 {id, originLat, originLon, axisBearing, ...}
   cwPending: false,     // 已请求横切、正在等巡测/定位/风向，条件满足后自动开启
+  cwAutoFromSurvey: false, // 由「开始巡测」自动发起横切（用于区分提示文案）
   cwWindPromptShown: false, // 待开启时是否已把「请输风向」提示过一次
   cwLine: null,         // 横切射线
   cwArrow: null,        // 横切行走方向箭头
@@ -1036,8 +1037,8 @@ function renderPeakMarker() {
   }).addTo(map);
 
   const wd = peakReferenceWind();
-  // 横切期间隐藏下风向羽流箭头：它与粉色横切箭头（垂直风向）指向不同，容易被误读为沿风向行走
-  const inCrosswind = !!state.crosswind;
+  // 横切期间（或横切引导准备中）隐藏下风向羽流箭头：它与垂直风向的粉色箭头指向不同，容易被误读为沿风向行走
+  const inCrosswind = !!(state.crosswind || state.cwPending);
   let tip = '<div class="peak-tip-title">模型最可能泄漏点 · 上风侧</div>';
   if (wd != null) {
     const toB = (wd + 180) % 360;
@@ -1046,15 +1047,19 @@ function renderPeakMarker() {
       '° 吹来，吹向' + dirName(toB) + '</div>';
     if (inCrosswind) {
       const cwNow = state.crosswind;
-      const windNow = crosswindWind();
-      const stale = windNow &&
-        FUSION.angDiff(cwNow.windBearing, windNow.bearing) > CONFIG.crosswind.windToleranceDeg;
-      if (stale) {
-        tip += '<div class="peak-tip-note">横切中：风向已变化，请点「重新开始」按新风向重定垂直方向</div>';
+      if (!cwNow) {
+        tip += '<div class="peak-tip-note">垂直风向横切引导准备中：等待定位/风向，就绪后从当前位置开始引导</div>';
       } else {
-        const cwSide = CROSSWIND.sideBearing(cwNow.axisBearing, cwNow.dirSign);
-        tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
-          Math.round(cwSide) + '°）方向垂直风向移动</div>';
+        const windNow = crosswindWind();
+        const stale = windNow &&
+          FUSION.angDiff(cwNow.windBearing, windNow.bearing) > CONFIG.crosswind.windToleranceDeg;
+        if (stale) {
+          tip += '<div class="peak-tip-note">横切中：风向已变化，请点「重新开始」按新风向重定垂直方向</div>';
+        } else {
+          const cwSide = CROSSWIND.sideBearing(cwNow.axisBearing, cwNow.dirSign);
+          tip += '<div class="peak-tip-note">横切中：从当前位置沿' + dirName(cwSide) + '（' +
+            Math.round(cwSide) + '°）方向垂直风向移动</div>';
+        }
       }
     } else {
       tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
@@ -1652,8 +1657,8 @@ function updateSurveyGradient() {
   const g = smellGradient(pts, { minDist: CONFIG.gradientMinDist });
   if (state.survey) state.survey.gradient = g;
   else if (state.lastSurvey) state.lastSurvey.gradient = g;
-  if (state.crosswind) {
-    // 横切模式下隐藏「气味增强方向」箭头与提示，避免与粉色横切箭头冲突
+  if (state.crosswind || state.cwPending) {
+    // 横切（或准备开启横切）时隐藏「气味增强方向」箭头与提示，保证只出现垂直风向引导
     removeGradient();
     els.surveyGrad.classList.add('hidden');
     return;
@@ -1758,8 +1763,8 @@ function refreshRecommendation(force) {
     if (els.recommend) els.recommend.classList.add('hidden');
     return;
   }
-  if (state.crosswind) {
-    // 横切引导期间隐藏「下一点建议」，避免两套指引冲突
+  if (state.crosswind || state.cwPending) {
+    // 横切引导（或准备开启）期间隐藏「下一点建议」，保证只出现垂直风向引导
     state.recommendation = null;
     removeRecommendationLayers();
     if (els.recommend) els.recommend.classList.add('hidden');
@@ -1832,7 +1837,7 @@ const RECOMMEND_REASON_TEXT = {
 };
 
 function renderRecommendation() {
-  if (!state.survey || state.crosswind || !els.recommend) {
+  if (!state.survey || state.crosswind || state.cwPending || !els.recommend) {
     if (els.recommend) els.recommend.classList.add('hidden');
     removeRecommendationLayers();
     return;
@@ -2004,8 +2009,10 @@ function updateCrosswindEntry() {
 function cancelPendingCrosswind(silent) {
   if (!state.cwPending) return;
   state.cwPending = false;
+  state.cwAutoFromSurvey = false;
   state.cwWindPromptShown = false;
   updateCrosswindEntry();
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 恢复泄漏点标记状态
   if (!silent) {
     showToast(state.survey
       ? '已取消横切引导（巡测仍在进行）'
@@ -2049,7 +2056,9 @@ function maybeBeginPendingCrosswind() {
     return false;
   }
 
+  const autoFromSurvey = !!state.cwAutoFromSurvey;
   state.cwPending = false;
+  state.cwAutoFromSurvey = false;
   state.cwWindPromptShown = false;
   beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
   clearWarn();
@@ -2061,8 +2070,11 @@ function maybeBeginPendingCrosswind() {
   refreshCrosswind(true);
   const cwStartSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
   showToast(
-    `横切引导已开启：从当前位置出发，请沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）` +
-    '方向、垂直于风向移动', 'ok', 4200
+    autoFromSurvey
+      ? `巡测已开始：已从当前位置沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）方向` +
+        '（垂直于风向）引导移动'
+      : `横切引导已开启：从当前位置出发，请沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）` +
+        '方向、垂直于风向移动', 'ok', 4200
   );
   if (navigator.vibrate) {
     try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
@@ -2119,6 +2131,7 @@ function startCrosswind() {
       cancelPendingCrosswind(true);
       return;
     }
+    if (state.crosswind) { refreshCrosswind(); return; } // 开始巡测时已自动开启
     showToast('已自动开始巡测：定位和风向就绪后会自动开启横切', 'ok', 4800);
   } else {
     showToast('正在准备横切引导：定位和风向就绪后自动开启', 'info', 3200);
@@ -2134,6 +2147,7 @@ function stopCrosswind(restoreRec, silent) {
   const had = !!state.crosswind;
   state.crosswind = null;
   state.cwPending = false;
+  state.cwAutoFromSurvey = false;
   state.cwWindPromptShown = false;
   removeCrosswindLayers();
   if (els.crosswind) els.crosswind.classList.add('hidden');
@@ -2774,13 +2788,24 @@ function startSurvey() {
   els.surveyBtn.classList.add('on');
   els.survey.classList.add('on');
   refreshWeather(false);
+  // 开始巡测即进入垂直风向横切引导：从当前位置出发，只沿垂直于风向的方向引导移动
+  // （风向或定位暂未就绪时先进入待开启态，就绪后自动开启）
+  state.cwPending = true;
+  state.cwAutoFromSurvey = true;
+  state.cwWindPromptShown = false;
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 收起下风向羽流箭头
   updateCrosswindEntry();
   updateSurveyUI();
-  refreshRecommendation(true);
-  showToast('巡测已开始：走动中每隔约 45 秒评一次气味', 'ok');
-  setWarn('巡测开始：走动中每隔约 45 秒评一次气味，感到明显变化也可随时提交。');
-  if (navigator.vibrate) {
-    try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
+  refreshRecommendation(true); // 横切/准备中会隐藏下一点建议
+  maybeBeginPendingCrosswind();
+  state.cwAutoFromSurvey = false;
+  if (state.crosswind) {
+    setWarn('巡测开始：请从当前位置沿垂直于风向的方向（粉色箭头）移动；感到明显变化可随时提交。');
+  } else if (state.cwPending) {
+    showToast('巡测已开始：定位/风向就绪后自动开启垂直风向引导', 'ok', 4200);
+    if (navigator.vibrate) {
+      try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
+    }
   }
 }
 

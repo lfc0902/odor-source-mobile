@@ -331,13 +331,77 @@ async function shot(cdp, filename) {
       'hidden:document.getElementById("fusion").classList.contains("hidden"),' +
       'hasHeat:!!state.heatmap})'));
 
-    // 巡测：走动记录 3 个点（气味逐渐增强）→ 增强方向箭头 + 轨迹
     const surveyWeather = `{source:'手动输入', wind_speed_10m:2, wind_direction_10m:0,
       desc:'', temperature_2m:null, relative_humidity_2m:null, history:null}`;
+    // 开始巡测即自动开启垂直风向横切引导：风 0°（北风）→ 横切轴 90°（东），
+    // 从当前位置出发；下一点建议/气味梯度/下风向羽流箭头都必须隐藏
+    report.autoCrosswind = JSON.parse(await evalJs(cdp, `(() => {
+      clearAll();
+      const o = { lat: 39.9042, lon: 116.4074 };
+      state.weather = ${surveyWeather};
+      state.weatherAt = Date.now();
+      state.manualLocation = true;
+      state.lat = o.lat; state.lon = o.lon;
+      startSurvey();
+      if (state.survey && state.survey.watchId) {
+        try { state.survey.watchId.cancel(); } catch (_) { /* 忽略 */ }
+        state.survey.watchId = null;
+      }
+      const cw = state.crosswind;
+      const r = {
+        survey: !!state.survey,
+        cwOn: !!cw,
+        axisBearing: cw && cw.axisBearing,
+        side: cw && CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign),
+        cardVisible: !document.getElementById('crosswind').classList.contains('hidden'),
+        btnText: document.getElementById('btnCrosswind').innerText,
+        text: document.getElementById('crosswindText').innerText,
+        lineStart: (() => {
+          const p = state.cwLine.getLatLngs()[0];
+          return { lat: p.lat, lng: p.lng };
+        })(),
+        curDisp: (() => {
+          const p = toDisp(o.lat, o.lon);
+          return { lat: p[0], lng: p[1] };
+        })(),
+        lineEnd: (() => {
+          const p = state.cwLine.getLatLngs()[1];
+          return { lat: p.lat, lng: p.lng };
+        })(),
+        arrowRotate: document.querySelector('.cw-arrow-glyph')
+          .style.transform,
+        recommendHidden: document.getElementById('recommend')
+          .classList.contains('hidden'),
+        gradientHidden: document.getElementById('surveyGrad')
+          .classList.contains('hidden') && !state.gradientLayer,
+        peakWindHidden: !state.peakWind,
+        toast: document.getElementById('toast').innerText,
+      };
+      stopSurvey();
+      r.cleanedUp = !state.survey && !state.crosswind && !state.cwPending;
+      return JSON.stringify(r);
+    })()`));
+    const cwAuto = report.autoCrosswind;
+    if (!cwAuto.survey || !cwAuto.cwOn || cwAuto.axisBearing !== 90 ||
+        cwAuto.side !== 90 || !cwAuto.cardVisible || cwAuto.btnText !== '退出横切' ||
+        !/从当前位置出发：请沿 东（90°）方向横移巡检/.test(cwAuto.text) ||
+        !/与风向垂直/.test(cwAuto.text) ||
+        Math.abs(cwAuto.lineStart.lat - cwAuto.curDisp.lat) > 1e-9 ||
+        Math.abs(cwAuto.lineStart.lng - cwAuto.curDisp.lng) > 1e-9 ||
+        !(cwAuto.lineEnd.lng > cwAuto.lineStart.lng) ||
+        !/rotate\(90(\.0)?deg\)/.test(cwAuto.arrowRotate) ||
+        !cwAuto.recommendHidden || !cwAuto.gradientHidden || !cwAuto.peakWindHidden ||
+        !cwAuto.cleanedUp) {
+      throw new Error('开始巡测后未自动从当前位置沿垂直风向引导: ' +
+        JSON.stringify(cwAuto));
+    }
+
+    // 巡测：走动记录 3 个点（气味逐渐增强）→ 增强方向箭头 + 轨迹
     // 定位质量门控：巡测中若最近没有 ≤60 m 的 GPS 点，不应写入记录
     report.surveyGate = JSON.parse(await evalJs(cdp, `(() => {
       clearAll();
       startSurvey();
+      stopCrosswind(false, true); // 本组验证普通巡测模式：先退出自动开启的横切引导
       state.weather = ${surveyWeather};
       state.manualLocation = false;
       clearFixBuffer();
@@ -370,6 +434,7 @@ async function shot(cdp, filename) {
     const recStates = JSON.parse(await evalJs(cdp, `(() => {
       clearAll();
       startSurvey();
+      stopCrosswind(false, true); // 本组验证普通巡测模式：先退出自动开启的横切引导
       state.weather = ${surveyWeather};
       state.lat = 39.9042; state.lon = 116.4074; state.manualLocation = true;
       const out = {};
@@ -419,6 +484,7 @@ async function shot(cdp, filename) {
     const surveyActive = JSON.parse(await evalJs(cdp, `(() => {
       clearAll();
       startSurvey();
+      stopCrosswind(false, true); // 本组验证普通巡测模式：先退出自动开启的横切引导
       const active = !!state.survey;
       const sid = state.survey && state.survey.id;
       state.weather = ${surveyWeather};
