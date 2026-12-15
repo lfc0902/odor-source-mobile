@@ -50,6 +50,111 @@
     return { d: r.d, brg: r.brg, cross, along };
   }
 
+  /** 方位角差归一到 (-180, 180] */
+  function normDiff(deg) {
+    return ((deg % 360) + 540) % 360 - 180;
+  }
+
+  /**
+   * 垂直风向巡检实时导航提示（纯函数，供卡片渲染与单测）。
+   * input: {
+   *   windBearing, axisBearing, dirSign, progress, along, due,
+   *   lastPromptProgress, promptStepM, maxAlongM, nearM,
+   *   walkBearing, moveDist, windNow, windToleranceDeg, axisOffsetDeg
+   * }
+   * 说明：
+   *   - along>0 = 位于横切线的下风侧（axis+90 = 风向+180），纠正需朝上风（windBearing）；
+   *   - side = 当前行走/掉头方向（沿横切轴，与风向垂直）；
+   *   - walkWarn 仅在近期确实走出 ≥12 m 且行进方向更接近风向（与横切轴夹角 >60°）时给出。
+   */
+  function navGuide(input) {
+    const o = input || {};
+    const wind = Number(o.windBearing);
+    const axis = Number(o.axisBearing);
+    const dirSign = o.dirSign < 0 ? -1 : 1;
+    const side = sideBearing(axis, dirSign);
+    const step = Number(o.promptStepM) > 0 ? Number(o.promptStepM) : 15;
+    const maxAlong = Number(o.maxAlongM) > 0 ? Number(o.maxAlongM) : 30;
+    const nearM = Number.isFinite(Number(o.nearM)) ? Number(o.nearM) : 5;
+    const nameOf = (deg) =>
+      (GEO && typeof GEO.dirName === 'function' ? GEO.dirName(deg) : '');
+
+    const out = {
+      side,
+      sideName: nameOf(side),
+      windName: nameOf(wind),
+      deviation: null,
+      nextPrompt: null,
+      walkWarn: null,
+      windChange: null,
+    };
+
+    const along = Number(o.along);
+    if (Number.isFinite(along) && Number.isFinite(wind)) {
+      const abs = Math.abs(along);
+      const onLine = abs <= nearM;
+      // along>0 在下风侧：需往回（上风，windBearing）挪；along<0 在上风侧：朝下风挪
+      const downwind = along > 0;
+      const moveBearing = norm(downwind ? wind : wind + 180);
+      out.deviation = {
+        along,
+        absMeters: abs,
+        onLine,
+        side: onLine ? 'line' : (downwind ? 'downwind' : 'upwind'),
+        warn: abs > maxAlong,
+        moveBearing,
+        moveTo: nameOf(moveBearing),
+        moveSideLabel: downwind ? '上风' : '下风',
+      };
+    }
+
+    const progress = Number(o.progress);
+    const last = Number(o.lastPromptProgress);
+    if (Number.isFinite(progress) && Number.isFinite(last)) {
+      const due = !!o.due;
+      let remain = step - (progress - last);
+      if (!Number.isFinite(remain)) remain = step;
+      if (remain < 0) remain = 0;
+      out.nextPrompt = { due, remainM: due ? 0 : remain, stepM: step };
+    }
+
+    const walk = Number(o.walkBearing);
+    const moveDist = Number(o.moveDist);
+    if (Number.isFinite(walk) && Number.isFinite(moveDist) && moveDist >= 12) {
+      // 与横切轴的夹角（0..90）：0=正沿横切方向走，90=正沿风向走（反向走横切轴也算 0）
+      let offAxis = Math.abs(normDiff(walk - axis));
+      if (offAxis > 90) offAxis = 180 - offAxis;
+      if (offAxis > 60) {
+        out.walkWarn = {
+          walkBearing: norm(walk),
+          walkName: nameOf(walk),
+          offAxisDeg: offAxis,
+          shouldTurn: side,
+          shouldTurnName: nameOf(side),
+        };
+      }
+    }
+
+    const windNow = Number(o.windNow);
+    if (Number.isFinite(wind) && Number.isFinite(windNow)) {
+      const diff = Math.abs(normDiff(windNow - wind));
+      const tol = Number(o.windToleranceDeg) > 0 ? Number(o.windToleranceDeg) : 15;
+      const offset = Number.isFinite(Number(o.axisOffsetDeg)) ? Number(o.axisOffsetDeg) : 90;
+      const nowNorm = norm(windNow);
+      const suggest = norm(nowNorm + offset);
+      out.windChange = {
+        diffDeg: diff,
+        changed: diff > tol,
+        currentWindBearing: nowNorm,
+        currentWindName: nameOf(nowNorm),
+        suggestAxisBearing: suggest,
+        suggestAxisName: nameOf(suggest),
+        suggestAxisBackName: nameOf(suggest + 180),
+      };
+    }
+    return out;
+  }
+
   /** project 的逆运算（用于峰值点没有坐标时的回退） */
   function unproject(origin, axisBearing, cross, along) {
     if (!origin || !GEO) return null;
@@ -195,5 +300,5 @@
     return out;
   }
 
-  return { sideBearing, project, unproject, analyze };
+  return { sideBearing, project, unproject, analyze, navGuide };
 });

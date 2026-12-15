@@ -206,4 +206,138 @@ check('analyze：结果确定（两次一致）且峰值坐标可取回', () => 
   assert(near(back.cross, 60, 1));
 });
 
+check('navGuide：垂直风向巡检方向与风向命名', () => {
+  const g = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 50, along: 0, due: false,
+    lastPromptProgress: 40, promptStepM: 15, maxAlongM: 30, nearM: 5,
+  });
+  assert.strictEqual(g.side, 0);
+  assert.strictEqual(g.sideName, '北');
+  assert.strictEqual(g.windName, '西');
+  assert.deepStrictEqual(g.deviation.side, 'line');
+  assert.strictEqual(g.deviation.onLine, true);
+  assert.strictEqual(g.nextPrompt.due, false);
+  assert(near(g.nextPrompt.remainM, 5, 1e-9));
+  assert.strictEqual(g.walkWarn, null);
+  assert.strictEqual(g.windChange, null);
+
+  const back = CW.navGuide({ windBearing: 270, axisBearing: 0, dirSign: -1 });
+  assert.strictEqual(back.side, 180);
+  assert.strictEqual(back.sideName, '南');
+});
+
+check('navGuide：偏离横切线 → 明确纠正方向与上下风侧', () => {
+  // axis=0（南北向），沿 +cross 方向为正；along>0 在下风侧（风向 270 吹向东）
+  const down = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 0, along: 40, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
+  });
+  assert.strictEqual(down.deviation.side, 'downwind');
+  assert.strictEqual(down.deviation.warn, true);
+  assert.strictEqual(down.deviation.moveBearing, 270);
+  assert.strictEqual(down.deviation.moveTo, '西');
+  assert.strictEqual(down.deviation.moveSideLabel, '上风');
+
+  const up = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 0, along: -12, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
+  });
+  assert.strictEqual(up.deviation.side, 'upwind');
+  assert.strictEqual(up.deviation.warn, false);
+  assert.strictEqual(up.deviation.moveBearing, 90);
+  assert.strictEqual(up.deviation.moveTo, '东');
+  assert.strictEqual(up.deviation.moveSideLabel, '下风');
+
+  const edge = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 0, along: 4.9, lastPromptProgress: 0, promptStepM: 15, maxAlongM: 30,
+  });
+  assert.strictEqual(edge.deviation.onLine, true);
+});
+
+check('navGuide：下一次记录提醒倒计时（due 优先）', () => {
+  const waiting = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 10, along: 0, due: false, lastPromptProgress: 0, promptStepM: 15,
+  });
+  assert.strictEqual(waiting.nextPrompt.due, false);
+  assert(near(waiting.nextPrompt.remainM, 5, 1e-9));
+
+  const now = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 20, along: 0, due: true, lastPromptProgress: 15, promptStepM: 15,
+  });
+  assert.strictEqual(now.nextPrompt.due, true);
+  assert.strictEqual(now.nextPrompt.remainM, 0);
+
+  // 往回走（progress 小于上次提醒位置）：还需走到 last+15 才触发，剩余距离大于步长也如实显示
+  const back = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    progress: 5, along: 0, due: false, lastPromptProgress: 20, promptStepM: 15,
+  });
+  assert(near(back.nextPrompt.remainM, 30, 1e-9));
+});
+
+check('navGuide：顺着风向走时提醒转向；沿横切轴（含反向）不误报', () => {
+  // 西风 270° → 横切轴 0°（南北）；行进 90°（正东）= 顺着西风走
+  const alongWind = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    walkBearing: 90, moveDist: 20,
+  });
+  assert(alongWind.walkWarn);
+  assert(near(alongWind.walkWarn.offAxisDeg, 90, 1e-9));
+  assert.strictEqual(alongWind.walkWarn.shouldTurn, 0);
+  assert.strictEqual(alongWind.walkWarn.shouldTurnName, '北');
+  assert.strictEqual(alongWind.walkWarn.walkName, '东');
+
+  // 逆着西风向西走（270°）同样属于沿风向，也要提醒
+  const againstWind = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    walkBearing: 270, moveDist: 20,
+  });
+  assert(againstWind.walkWarn);
+
+  // 沿横切轴走（北 0° 或掉头后的南 180°）都不应报警
+  assert.strictEqual(CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1, walkBearing: 0, moveDist: 20,
+  }).walkWarn, null);
+  assert.strictEqual(CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1, walkBearing: 180, moveDist: 20,
+  }).walkWarn, null);
+  // 斜走 45°、位移不足 12 m：不报警
+  assert.strictEqual(CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1, walkBearing: 45, moveDist: 20,
+  }).walkWarn, null);
+  assert.strictEqual(CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1, walkBearing: 90, moveDist: 8,
+  }).walkWarn, null);
+});
+
+check('navGuide：参考风向变化超阈值 → 给出新的垂直方向与重开提示', () => {
+  const changed = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    windNow: 290, windToleranceDeg: 15, axisOffsetDeg: 90,
+  });
+  assert.strictEqual(changed.windChange.changed, true);
+  assert(near(changed.windChange.diffDeg, 20, 1e-9));
+  assert.strictEqual(changed.windChange.currentWindBearing, 290);
+  assert.strictEqual(changed.windChange.suggestAxisBearing, 20);
+
+  const same = CW.navGuide({
+    windBearing: 270, axisBearing: 0, dirSign: 1,
+    windNow: 275, windToleranceDeg: 15, axisOffsetDeg: 90,
+  });
+  assert.strictEqual(same.windChange.changed, false);
+
+  // 跨 0° 风向变化：350° → 8° 相差 18°
+  const wrap = CW.navGuide({
+    windBearing: 350, axisBearing: 80, dirSign: 1,
+    windNow: 8, windToleranceDeg: 15, axisOffsetDeg: 90,
+  });
+  assert.strictEqual(wrap.windChange.changed, true);
+  assert(near(wrap.windChange.diffDeg, 18, 1e-9));
+  assert.strictEqual(wrap.windChange.suggestAxisBearing, 98);
+});
+
 console.log(`crosswind tests passed: ${passed} groups`);

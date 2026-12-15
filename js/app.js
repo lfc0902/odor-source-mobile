@@ -35,6 +35,9 @@ const CONFIG = {
     promptStepM: 15,     // 每横移多少米提醒记录
     windToleranceDeg: 15,// 参考风变化超过此值提示重新开始
     maxAlongM: 30,       // 沿风向漂移超过此值提示走直线
+    lineToleranceM: 5,   // 距横切线小于此值显示「已对齐」
+    walkMinMoveM: 12,    // 判断行进方向所需的最小平移距离
+    walkWindowMs: 90000, // 只参考最近这么久的轨迹点判断行进方向
     minSampleGapM: 5,    // 「没闻到」点距上次采样的最小进度差
   },
   // 气味等级 → 距污染源的大致距离区间（米）。经验值，均可调。
@@ -1032,34 +1035,42 @@ function renderPeakMarker() {
   }).addTo(map);
 
   const wd = peakReferenceWind();
+  // 横切期间隐藏下风向羽流箭头：它与粉色横切箭头（垂直风向）指向不同，容易被误读为沿风向行走
+  const inCrosswind = !!state.crosswind;
   let tip = '<div class="peak-tip-title">模型最可能泄漏点 · 上风侧</div>';
   if (wd != null) {
     const toB = (wd + 180) % 360;
     const wdRound = Math.round(wd) % 360;
     tip += '<div class="peak-tip-wind">风从 ' + dirName(wd) + '风 ' + wdRound +
       '° 吹来，吹向' + dirName(toB) + '</div>';
-    tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
+    if (inCrosswind) {
+      const cwSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
+      tip += '<div class="peak-tip-note">横切中：请沿' + dirName(cwSide) + '（' +
+        Math.round(cwSide) + '°）方向垂直风向横移</div>';
+    } else {
+      tip += '<div class="peak-tip-note">蓝箭头=羽流去向（下风）</div>';
 
-    // 泄漏点上的箭头只表示羽流去向（下风向），不画指向上风的箭头
-    const downEnd = destination(f.peak.lat, f.peak.lon, toB, 120);
-    const downEndLL = toDisp(downEnd[0], downEnd[1]);
-    const line = L.polyline([peakLL, downEndLL], {
-      color: '#38bdf8',
-      weight: 2.5,
-      opacity: 0.95,
-      interactive: false,
-    });
-    const arrow = L.marker(downEndLL, {
-      icon: L.divIcon({
-        className: 'peak-wind-icon',
-        html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
-          windArrowSvg('peak-wind-svg') + '</span>',
-        iconSize: [18, 18],
-        iconAnchor: [9, 9],
-      }),
-      interactive: false,
-    });
-    state.peakWind = L.layerGroup([line, arrow]).addTo(map);
+      // 泄漏点上的箭头只表示羽流去向（下风向），不画指向上风的箭头
+      const downEnd = destination(f.peak.lat, f.peak.lon, toB, 120);
+      const downEndLL = toDisp(downEnd[0], downEnd[1]);
+      const line = L.polyline([peakLL, downEndLL], {
+        color: '#38bdf8',
+        weight: 2.5,
+        opacity: 0.95,
+        interactive: false,
+      });
+      const arrow = L.marker(downEndLL, {
+        icon: L.divIcon({
+          className: 'peak-wind-icon',
+          html: '<span class="peak-wind-arrow" style="transform:rotate(' + toB + 'deg)">' +
+            windArrowSvg('peak-wind-svg') + '</span>',
+          iconSize: [18, 18],
+          iconAnchor: [9, 9],
+        }),
+        interactive: false,
+      });
+      state.peakWind = L.layerGroup([line, arrow]).addTo(map);
+    }
   }
   // 常驻标签：让「泄漏点在上风向 + 风向」不用点开也能看到
   state.peakMarker.bindTooltip(tip, {
@@ -2034,11 +2045,16 @@ function maybeBeginPendingCrosswind() {
   beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
   clearWarn();
   clearRecommendation();
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 收起泄漏点的下风向箭头
   updateSurveyGradient(); // 隐藏气味梯度箭头与提示
   els.crosswind.classList.remove('hidden');
   updateCrosswindEntry();
   refreshCrosswind(true);
-  showToast('横切引导已开启：沿粉色虚线垂直于风向横移', 'ok', 3600);
+  const cwStartSide = CROSSWIND.sideBearing(state.crosswind.axisBearing, state.crosswind.dirSign);
+  showToast(
+    `横切引导已开启：请沿${dirName(cwStartSide)}（${Math.round(cwStartSide)}°）方向、` +
+    '垂直风向横移巡检', 'ok', 4200
+  );
   if (navigator.vibrate) {
     try { navigator.vibrate([60, 40, 60]); } catch (_) { /* 忽略 */ }
   }
@@ -2113,6 +2129,7 @@ function stopCrosswind(restoreRec, silent) {
   removeCrosswindLayers();
   if (els.crosswind) els.crosswind.classList.add('hidden');
   updateCrosswindEntry();
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 恢复泄漏点的下风向箭头
   if (had && !silent) showToast('横切引导已结束', 'ok', 2200);
   if (restoreRec !== false && state.survey) {
     updateSurveyGradient(); // 恢复气味增强方向
@@ -2137,6 +2154,7 @@ function resetCrosswind() {
   }
   removeCrosswindLayers();
   beginCrosswindSession({ lat: state.lat, lon: state.lon }, wind);
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 按新风向更新横切提示
   refreshCrosswind(true);
   showToast('已从当前位置重新开始横切（旧记录仍参与融合）', 'ok', 4000);
 }
@@ -2157,9 +2175,10 @@ function flipCrosswind() {
     if (off) progress = cw.dirSign * off.cross;
   }
   cw.lastPromptProgress = progress;
+  if (state.fusion && !state.fusion.error) renderPeakMarker(); // 更新横切提示中的方向
   refreshCrosswind(true);
   const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
-  showToast(`已掉头：改沿${dirName(side)}方向横移`, 'ok', 2600);
+  showToast(`已掉头：改沿${dirName(side)}（${Math.round(side)}°）方向、垂直风向横移`, 'ok', 2600);
   if (navigator.vibrate) {
     try { navigator.vibrate(60); } catch (_) { /* 忽略 */ }
   }
@@ -2200,6 +2219,25 @@ function addNoSmell() {
   cw.lastPromptProgress = progress;
   refreshCrosswind(true);
   showToast('已标记：这段没闻到（仅横切剖面，不参与融合）', 'ok', 3600);
+}
+
+/** 近期实际行进方向：从巡测轨迹里取一个 12 m 以外的近期点，算位移方位 */
+function crosswindWalkHint() {
+  const trail = state.survey && state.survey.trail;
+  if (!trail || !trail.length || state.lat == null || state.lon == null) return null;
+  const now = Date.now();
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const p = trail[i];
+    if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    const age = now - (p[2] || now);
+    if (age > CONFIG.crosswind.walkWindowMs) break;
+    const r = FUSION.rel(p[0], p[1], state.lat, state.lon);
+    const minMove = Math.max(CONFIG.crosswind.walkMinMoveM, Number(state.accuracy) || 0);
+    if (Number.isFinite(r.d) && r.d >= minMove) {
+      return { walkBearing: r.brg, moveDist: r.d };
+    }
+  }
+  return null;
 }
 
 /** 横切会话样本：本会话的气味记录 + 本地「没闻到」点 */
@@ -2284,6 +2322,25 @@ function refreshCrosswind() {
   const nowWind = crosswindWind();
   const windChange = nowWind ? FUSION.angDiff(cw.windBearing, nowWind.bearing) : null;
   const ageMs = nowWind && nowWind.at ? Date.now() - nowWind.at : null;
+  const walkHint = crosswindWalkHint();
+  const nav = CROSSWIND.navGuide({
+    windBearing: cw.windBearing,
+    axisBearing: cw.axisBearing,
+    dirSign: cw.dirSign,
+    progress,
+    along,
+    due: cw.due,
+    lastPromptProgress: cw.lastPromptProgress,
+    promptStepM: CONFIG.crosswind.promptStepM,
+    maxAlongM: CONFIG.crosswind.maxAlongM,
+    // 偏差不超过定位误差时视为已对齐，避免 GPS 抖动导致纠偏提示来回跳
+    nearM: Math.max(CONFIG.crosswind.lineToleranceM, Number(state.accuracy) || 0),
+    walkBearing: walkHint ? walkHint.walkBearing : null,
+    moveDist: walkHint ? walkHint.moveDist : null,
+    windNow: nowWind ? nowWind.bearing : null,
+    windToleranceDeg: CONFIG.crosswind.windToleranceDeg,
+    axisOffsetDeg: CONFIG.crosswind.axisOffsetDeg,
+  });
 
   if (analysis.status === 'crossed' && !cw.crossedToastShown) {
     cw.crossedToastShown = true;
@@ -2297,14 +2354,32 @@ function refreshCrosswind() {
   }
 
   drawCrosswindLayers(cw, analysis, progress);
-  renderCrosswind(cw, analysis, { progress, along, wind: nowWind, windChange, ageMs });
+  renderCrosswind(cw, analysis, {
+    progress, along, wind: nowWind, windChange, ageMs, nav,
+  });
   els.crosswind.classList.remove('hidden');
   updateCrosswindEntry();
 }
 
 function renderCrosswind(cw, a, view) {
-  const side = CROSSWIND.sideBearing(cw.axisBearing, cw.dirSign);
-  const sideName = dirName(side);
+  const nav = view.nav || CROSSWIND.navGuide({
+    windBearing: cw.windBearing,
+    axisBearing: cw.axisBearing,
+    dirSign: cw.dirSign,
+    progress: view.progress,
+    along: view.along,
+    due: cw.due,
+    lastPromptProgress: cw.lastPromptProgress,
+    promptStepM: CONFIG.crosswind.promptStepM,
+    maxAlongM: CONFIG.crosswind.maxAlongM,
+    nearM: Math.max(CONFIG.crosswind.lineToleranceM, Number(state.accuracy) || 0),
+    windNow: view.wind ? view.wind.bearing : null,
+    windToleranceDeg: CONFIG.crosswind.windToleranceDeg,
+    axisOffsetDeg: CONFIG.crosswind.axisOffsetDeg,
+  });
+  const side = nav.side;
+  const sideName = nav.sideName;
+  const roundB = (d) => Math.round(((d % 360) + 360) % 360) % 360;
 
   if (els.crosswindBadge) {
     els.crosswindBadge.textContent = CROSSWIND_STATUS[a.status] || '等待记录';
@@ -2312,27 +2387,75 @@ function renderCrosswind(cw, a, view) {
   }
 
   const parts = [];
-  parts.push(`沿 <b>${sideName}</b>（${Math.round(side)}°）横移 · 与风向垂直`);
+  // 1) 实时巡检导航横幅：明确「沿哪个方向走」，箭头随行走/掉头方向旋转
+  parts.push(
+    '<div class="cw-dir">' +
+      `<span class="cw-dir-arrow" style="transform:rotate(${side.toFixed(1)}deg)">` +
+        windArrowSvg('cw-dir-svg') + '</span>' +
+      `<span class="cw-dir-label">请沿 <b>${sideName}（${roundB(side)}°）</b>方向横移巡检</span>` +
+    '</div>'
+  );
+  parts.push(
+    `<div class="cw-dir-sub">与风向垂直：风从 <b>${nav.windName}风 ${roundB(cw.windBearing)}°</b> ` +
+    '吹来（垂直于这条来风方向横穿，不要顺着风走）</div>'
+  );
+
+  // 2) 横移进度与下一次记录提醒
   if (view.progress != null) {
-    parts.push(
-      `已横移 <b>${Math.abs(view.progress).toFixed(0)} 米</b>` +
-      (cw.due ? ' · <span class="crosswind-warn">该记录当前等级了</span>' : '')
-    );
+    let line = `已横移 <b>${Math.abs(view.progress).toFixed(0)} 米</b>`;
+    if (cw.due) {
+      line += ' · <span class="crosswind-warn">请记录当前气味等级</span>';
+    } else if (nav.nextPrompt) {
+      const remain = Math.max(0, Math.round(nav.nextPrompt.remainM));
+      line += remain > 0
+        ? ` · 再横移约 <b>${remain} 米</b>提醒记录等级`
+        : ' · 准备记录当前等级';
+    }
+    parts.push(line);
   } else {
     parts.push('正在定位…');
   }
+
+  // 3) 横向纠偏：偏离横切线时直接告诉往哪边、走多远回去
+  if (nav.deviation) {
+    const d = nav.deviation;
+    if (d.onLine) {
+      parts.push('已对齐横切线（保持垂直于风向横移）');
+    } else {
+      const cls = d.warn ? ' class="crosswind-warn"' : '';
+      parts.push(
+        `<span${cls}>偏离横切线：在${d.side === 'downwind' ? '下风' : '上风'}侧 ` +
+        `${d.absMeters.toFixed(0)} 米 → 请向 <b>${d.moveTo}（${roundB(d.moveBearing)}°）</b>` +
+        `方向（${d.moveSideLabel}侧）挪回粉色虚线</span>`
+      );
+    }
+  }
+
+  // 4) 行进方向检查：如果实际在沿风向走，立即提醒转向垂直风向
+  if (nav.walkWarn) {
+    const ww = nav.walkWarn;
+    parts.push(
+      `<span class="crosswind-warn">当前行进方向（${ww.walkName} ${roundB(ww.walkBearing)}°）` +
+      `与横切方向夹角 ${Math.round(ww.offAxisDeg)}°，疑似顺着风向走：` +
+      `请转向 <b>${ww.shouldTurnName}（${roundB(ww.shouldTurn)}°）</b>，与风向垂直巡检</span>`
+    );
+  }
+
+  // 5) 参考风与风向变化
   if (view.wind) {
     const age = view.ageMs != null ? Math.round(view.ageMs / 60000) : null;
     parts.push(
-      `参考风：${dirName(cw.windBearing)} ${Math.round(cw.windBearing)}°` +
+      `参考风：${dirName(cw.windBearing)}风 ${roundB(cw.windBearing)}°` +
       (cw.windSpeed != null ? ` · ${cw.windSpeed.toFixed(1)} m/s` : '') +
       (age != null ? ` · ${age} 分钟前` : '')
     );
-    if (view.windChange != null &&
-        view.windChange > CONFIG.crosswind.windToleranceDeg) {
+    if (nav.windChange && nav.windChange.changed) {
       parts.push(
-        `<span class="crosswind-warn">参考风已变化 ${Math.round(view.windChange)}°，` +
-        '建议点「重新开始」</span>'
+        `<span class="crosswind-warn">当前风已变为 ${nav.windChange.currentWindName}风 ` +
+        `${roundB(nav.windChange.currentWindBearing)}°（偏离 ${Math.round(nav.windChange.diffDeg)}°）：` +
+        `垂直风向应为 ${roundB(nav.windChange.suggestAxisBearing)}°` +
+        `（${nav.windChange.suggestAxisName}–${nav.windChange.suggestAxisBackName}），` +
+        '请点「重新开始」按新风向重定横切线</span>'
       );
     }
     if (view.ageMs != null && view.ageMs > CONFIG.weatherMaxAgeMs) {
@@ -2343,12 +2466,6 @@ function renderCrosswind(cw, a, view) {
     }
   } else {
     parts.push('<span class="crosswind-warn">当前风向不可用，仍按开始时风向引导</span>');
-  }
-  if (view.along != null && Math.abs(view.along) > CONFIG.crosswind.maxAlongM) {
-    parts.push(
-      `<span class="crosswind-warn">偏离横切线 ${Math.abs(view.along).toFixed(0)} 米` +
-      '（沿风向），请回到粉色虚线</span>'
-    );
   }
 
   if (a.status === 'no-samples') {
@@ -2376,8 +2493,10 @@ function renderCrosswind(cw, a, view) {
   renderCrosswindProfile(cw, a);
   if (els.crosswindHint) {
     els.crosswindHint.innerHTML =
-      '横切只帮助确定羽流中心线；<b>等级为嗅辨主观评级（1–5），不是仪器浓度</b>。' +
-      '峰值是观测点，不是污染源。';
+      '地图粉色虚线/箭头 = 横切巡检方向（<b>与风向垂直</b>，沿它横穿，不要顺着风走）；' +
+      '横切中不显示下风向羽流箭头。卡片会实时提示前进方向、偏离纠偏与转向。' +
+      '横切只帮助确定羽流中心线；' +
+      '<b>等级为嗅辨主观评级（1–5），不是仪器浓度</b>。峰值是观测点，不是污染源。';
   }
 }
 
@@ -2477,9 +2596,10 @@ function drawCrosswindLayers(cw, analysis, progress) {
   const arrowAt = GEO.destination(origin.lat, origin.lon, side, 80);
   const icon = L.divIcon({
     className: 'cw-arrow',
-    html: `<div class="cw-arrow-glyph" style="transform:rotate(${side.toFixed(1)}deg)">▲</div>`,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
+    html: `<div class="cw-arrow-glyph" style="transform:rotate(${side.toFixed(1)}deg)">` +
+      windArrowSvg('cw-arrow-svg') + '</div>',
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
   });
   if (!state.cwArrow) {
     state.cwArrow = L.marker(toDisp(arrowAt[0], arrowAt[1]), {
